@@ -147,10 +147,11 @@ pub unsafe fn create_texture(
         };
 
         log::debug!("uploading {mip_levels} compressed mips using HIC");
-        for mip in 0..mip_levels {
+        let regions: Vec<vk::MemoryToImageCopyEXT> = mips.iter().take(mip_levels as usize).enumerate().map(|(mip, mip_surface)| {
+            let mip = mip as u32;
             let mip_size = size >> mip;
-            let mip_bytes = mips[mip as usize].data.as_slice();
-            
+            let mip_bytes = mip_surface.data.as_slice();
+
             let image_subresource_layers = vk::ImageSubresourceLayers::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .mip_level(mip)
@@ -161,16 +162,17 @@ pub unsafe fn create_texture(
                 .host_pointer(mip_bytes.as_ptr() as *const _)
                 .image_extent(vk::Extent3D::default().height(mip_size).width(mip_size).depth(1))
                 .image_subresource(image_subresource_layers);
-            let regions = [region];
-            
-            let copy_memory_to_image_info = vk::CopyMemoryToImageInfoEXT::default()
-                .dst_image(image)
-                .dst_image_layout(vk::ImageLayout::GENERAL)
-                .flags(vk::HostImageCopyFlagsEXT::empty())
-                .regions(&regions);
-            
-            host_image_copy_device.copy_memory_to_image(&copy_memory_to_image_info).unwrap();
-        }
+        
+            region
+        }).collect::<Vec<_>>();
+
+        let copy_memory_to_image_info = vk::CopyMemoryToImageInfoEXT::default()
+            .dst_image(image)
+            .dst_image_layout(vk::ImageLayout::GENERAL)
+            .flags(vk::HostImageCopyFlagsEXT::empty())
+            .regions(&regions);
+        host_image_copy_device.copy_memory_to_image(&copy_memory_to_image_info).unwrap();
+        
     }
     
 

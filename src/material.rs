@@ -245,7 +245,7 @@ unsafe fn create_tex1_from_maps(
     height_texture_data: Option<image::DynamicImage>,
     arm_texture_data: &image::DynamicImage
 ) -> Texture {
-    let mut dynamic_image = image::DynamicImage::new_rgba8(size, size);
+    let mut image = image::RgbaImage::new(size, size);
 
     // if let Some(height_texture_data) = height_texture_data {
     //     log::debug!("heightmap available, writing to alpha of TEX1");
@@ -262,13 +262,13 @@ unsafe fn create_tex1_from_maps(
             // AO value is stored in the ALPHA of the albedo map!
             pixel[3] = arm_map_pixel[0];
 
-            dynamic_image.put_pixel(x, y, image::Rgba(pixel));
+            image.put_pixel(x, y, image::Rgba(pixel));
         }
     }
     
 
-    let tex1_bytes = dynamic_image.to_rgba8();
-    let tex1 = create_texture(ctx, Some(&tex1_bytes), size, texture::FormatType::Rgba, true);
+    let bytes: &[u8] = image.as_bytes();
+    let tex1 = create_texture(ctx, Some(&bytes), size, texture::FormatType::Rgba, true);
     tex1
 }
 
@@ -278,7 +278,7 @@ unsafe fn create_tex2_from_maps(
     normal_texture_data: image::DynamicImage,
     arm_texture_data: image::DynamicImage
 ) -> Texture {
-    let mut dynamic_image = image::DynamicImage::new_rgba8(size, size);
+    let mut image = image::RgbaImage::new(size, size);
 
     // let dst: &mut image::ImageBuffer<image::Rgba<u8>, Vec<u8>> = dynamic_image.as_mut_rgba8().unwrap();
     // copy albedo map to rgb of tex1
@@ -290,11 +290,11 @@ unsafe fn create_tex2_from_maps(
             let normal_map_pixel = normal_texture_data.get_pixel(x, y).0;
             let arm_map_pixel = arm_texture_data.get_pixel(x, y).0;
             
-            dynamic_image.put_pixel(x, y, image::Rgba([normal_map_pixel[0], normal_map_pixel[1], arm_map_pixel[1], arm_map_pixel[2]]));
+            image.put_pixel(x, y, image::Rgba([normal_map_pixel[0], normal_map_pixel[1], arm_map_pixel[1], arm_map_pixel[2]]));
         }
     }
 
-    let tex2_bytes = dynamic_image.to_rgba8();
-    let tex2 = create_texture(ctx, Some(&tex2_bytes), size, texture::FormatType::Rgba, false);
+    let bytes: &[u8] = image.as_bytes();
+    let tex2 = create_texture(ctx, Some(&bytes), size, texture::FormatType::Rgba, false);
     tex2
 }

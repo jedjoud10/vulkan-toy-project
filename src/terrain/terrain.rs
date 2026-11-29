@@ -119,7 +119,6 @@ impl Terrain {
 
 
         for GeneratedChunk { node, mesh, data } in self.async_mesher.meshing_result_rx.try_iter() {
-            log::debug!("fetch meshing result on main thread");
             self.chunks_requested = self.chunks_requested.checked_sub(1).expect("chunks requested zero. implies that it was not incremented when creating meshing request");
             
             if !self.chunks.contains_key(&node) {
