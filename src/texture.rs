@@ -27,17 +27,18 @@ impl Texture {
     }
 }
 
-pub enum TextureType {
-    Albedo,
-    Arm,
-    NormalMap,
+#[derive(Clone, Copy)]
+pub enum FormatType {
+    Rgba,
+    Rgb,
 }
 
 pub unsafe fn create_texture(
     ctx: &GraphicsContext,
     bytes: Option<&[u8]>,
     size: u32,
-    texture_type: TextureType,
+    texture_type: FormatType,
+    srgb: bool,
 ) -> Texture {
     log::debug!("creating texture ({size}x{size}) (from bytes: {})", bytes.is_some());
     let GraphicsContext {
@@ -53,21 +54,16 @@ pub unsafe fn create_texture(
 
     let queue_family_indices = [*queue_family_index];
 
-    let format = match texture_type {
-        TextureType::Albedo => vk::Format::BC1_RGB_SRGB_BLOCK,
-        TextureType::Arm => vk::Format::BC1_RGB_UNORM_BLOCK,
-        TextureType::NormalMap => vk::Format::BC5_UNORM_BLOCK,
+    let (format, ctt_compressed_format) = match (texture_type, srgb) {
+        (FormatType::Rgba, true) => (vk::Format::BC7_SRGB_BLOCK, ctt::Format::BC7_UNORM_BLOCK),
+        (FormatType::Rgba, false) => (vk::Format::BC7_UNORM_BLOCK, ctt::Format::BC7_UNORM_BLOCK),
+        (FormatType::Rgb, true) => (vk::Format::BC1_RGB_SRGB_BLOCK, ctt::Format::BC1_RGB_UNORM_BLOCK),
+        (FormatType::Rgb, false) => (vk::Format::BC1_RGB_UNORM_BLOCK, ctt::Format::BC1_RGB_UNORM_BLOCK),
     };
 
-    let srgb = match texture_type {
-        TextureType::Albedo => true,
-        _ => false,
-    };
-
-    let ctt_compressed_format = match texture_type {
-        TextureType::Albedo => ctt::Format::BC1_RGBA_UNORM_BLOCK,
-        TextureType::Arm => ctt::Format::BC1_RGBA_UNORM_BLOCK,
-        TextureType::NormalMap => ctt::Format::BC5_UNORM_BLOCK,
+    let alpha = match texture_type {
+        FormatType::Rgba => true,
+        FormatType::Rgb => false,
     };
 
     let mip_levels = (size.ilog2() - 1).max(1);
@@ -130,6 +126,8 @@ pub unsafe fn create_texture(
             slice_stride: 0,
             format: ctt::Format::R8G8B8A8_UNORM,
             color_space: if srgb { ctt::ColorSpace::Srgb } else { ctt::ColorSpace::Linear },
+            
+            // TODO: wtf is wrong with alpha here?
             alpha: ctt::AlphaMode::Opaque,
         };
 

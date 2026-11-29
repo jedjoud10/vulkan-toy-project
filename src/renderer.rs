@@ -282,7 +282,7 @@ impl InternalApp {
                 device: device.clone(),
                 physical_device,
                 debug_settings: gpu_allocator::AllocatorDebugSettings {
-                    log_leaks_on_shutdown: running_cfg_debug_assertions,
+                    log_leaks_on_shutdown: args.log_alloc_leaks,
                     log_frees: false,
                     ..Default::default()
                 },
@@ -987,9 +987,8 @@ impl InternalApp {
         
         self.debug_text.update_debug_text(&ctx.device, cmd);        
 
-        let gpu_material_data = self.materials.iter().map(|x| GpuMaterialInfo { base_index: x.base_index }).collect::<Vec<_>>();
-        buffer::write_with_scratch_buffer(&mut ctx, cmd, scratch_buffer, cast_slice(&gpu_material_data), self.materials_buffer.buffer, 0);
-
+        let gpu_material_data = self.materials.iter().map(|x| GpuMaterialInfo::from_material(x)).collect::<Vec<_>>();
+        buffer::write_with_scratch_buffer(&ctx, cmd, scratch_buffer, cast_slice(&gpu_material_data), self.materials_buffer.buffer, 0);
 
         ray_tracing::rebuild_tlas(dynamic_instances.iter().cloned(), &self.tlas, &mut ctx, cmd, scratch_buffer);
 

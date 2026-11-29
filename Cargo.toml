@@ -42,6 +42,7 @@ obvhs = "0.3.3"
 glam = "0.33.6"
 zip = "9.5.1"
 slotmap = "1.1.1"
+bitflags = { version = "2.13.2", features = ["bytemuck"] }
 
 [build-dependencies]
 shader-slang = { git = "https://github.com/FloatyMonkey/slang-rs.git" }

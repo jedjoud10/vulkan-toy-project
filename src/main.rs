@@ -67,7 +67,11 @@ struct Args {
 
     /// Number of frames in flight to use. Set to 1 to basically disable frames in flight
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=6))]
-    frames_in_flight: u32
+    frames_in_flight: u32,
+    
+    /// Log gpu-allocator leaks on shutdown/panic
+    #[arg(long, default_value_t = false)]
+    log_alloc_leaks: bool
 }
 
 struct App {

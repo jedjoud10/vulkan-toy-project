@@ -27,7 +27,7 @@ struct GpuModelMetadata {
 };
 
 struct GpuMaterialMetadata {
-    uint32_t texture_base_index;
+    uint32_t packed_base_index_with_flags;
 }
 
 struct PostProcessPushConstants {
