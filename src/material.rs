@@ -32,8 +32,8 @@ impl GpuMaterialInfo {
 }
 
 // packed format:
-// tex1: diffuse(rgb) + [height(a)]
-// tex2: normal(xy) + [roughness(z)] + [metallic] 
+// tex1: diffuse(rgb) + ao
+// tex2: normal(xy) + roughness + metallic 
 pub struct Material {
     pub tex1: Texture,
     pub tex2: Texture,
@@ -157,7 +157,7 @@ impl Material {
             flags |= GpuMaterialFlags::HAS_HEIGHT_MAP;
         }
 
-        let tex1 = create_tex1_from_maps(ctx, size, albedo_texture_data.expect("missing albedo map"), height_texture_data);
+        let tex1 = create_tex1_from_maps(ctx, size, albedo_texture_data.expect("missing albedo map"), height_texture_data, arm_texture_data.as_ref().expect("missing ARM map"));
         let tex2 = create_tex2_from_maps(ctx, size, normal_texture_data.expect("missing normal map"), arm_texture_data.expect("missing ARM map"));
         
 
@@ -211,10 +211,10 @@ impl Material {
             let dynamic_image = image::load_from_memory(&ao_image_file_bytes).unwrap();
             store_in_channel_old(&mut arm_texture, dynamic_image, 2, size);
         }
-
-        let tex1 = create_tex1_from_maps(ctx, size, image::load_from_memory(albedo_texture_bytes).expect("missing albedo map"), None);
-
+        
         let arm_dynamic_image = image::DynamicImage::ImageRgb8(image::RgbImage::from_vec(size, size, arm_texture.samples).unwrap());
+        
+        let tex1 = create_tex1_from_maps(ctx, size, image::load_from_memory(albedo_texture_bytes).expect("missing albedo map"), None, &arm_dynamic_image);
         let tex2 = create_tex2_from_maps(ctx, size, image::load_from_memory(normal_texture_bytes).expect("missing normal map"), arm_dynamic_image);
         
         Self {
@@ -242,23 +242,32 @@ unsafe fn create_tex1_from_maps(
     ctx: &GraphicsContext<'_>,
     size: u32,
     albedo_texture_data: image::DynamicImage,
-    height_texture_data: Option<image::DynamicImage>
+    height_texture_data: Option<image::DynamicImage>,
+    arm_texture_data: &image::DynamicImage
 ) -> Texture {
-    let albedo_dynamic_image = albedo_texture_data.to_rgba8();
+    let mut dynamic_image = image::DynamicImage::new_rgba8(size, size);
 
-    let mut tex1_dynamic_image = image::DynamicImage::new_rgba8(size, size);
-    let dst: &mut image::ImageBuffer<image::Rgba<u8>, Vec<u8>> = tex1_dynamic_image.as_mut_rgba8().unwrap();
-        
-    // copy albedo map to rgb of tex1
-    let mut dst = dst.as_flat_samples_mut();
-    dst.as_mut_slice().copy_from_slice(albedo_dynamic_image.as_flat_samples().as_slice());
-        
-    if let Some(height_texture_data) = height_texture_data {
-        log::debug!("heightmap available, writing to alpha of TEX1");
-        // store_in_channel(dst, &height_texture_data, 3, 0, size);
+    // if let Some(height_texture_data) = height_texture_data {
+    //     log::debug!("heightmap available, writing to alpha of TEX1");
+    //     store_in_channel(dst, &height_texture_data, 3, 0, size);
+    // }
+
+    for x in 0..size {
+        for y in 0..size {
+            let albedo_map_pixel = albedo_texture_data.get_pixel(x, y).0;
+            let arm_map_pixel = arm_texture_data.get_pixel(x, y).0;
+            
+            let mut pixel = albedo_map_pixel;
+            
+            // AO value is stored in the ALPHA of the albedo map!
+            pixel[3] = arm_map_pixel[0];
+
+            dynamic_image.put_pixel(x, y, image::Rgba(pixel));
+        }
     }
+    
 
-    let tex1_bytes = tex1_dynamic_image.to_rgba8();
+    let tex1_bytes = dynamic_image.to_rgba8();
     let tex1 = create_texture(ctx, Some(&tex1_bytes), size, texture::FormatType::Rgba, true);
     tex1
 }
@@ -278,8 +287,10 @@ unsafe fn create_tex2_from_maps(
     // dynamic_image.copy_from(&normal_texture_data, 0, 0).unwrap();
     for x in 0..size {
         for y in 0..size {
-            let pixel = normal_texture_data.get_pixel(x, y).0;
-            dynamic_image.put_pixel(x, y, image::Rgba([pixel[0], pixel[1], 0, 0]));
+            let normal_map_pixel = normal_texture_data.get_pixel(x, y).0;
+            let arm_map_pixel = arm_texture_data.get_pixel(x, y).0;
+            
+            dynamic_image.put_pixel(x, y, image::Rgba([normal_map_pixel[0], normal_map_pixel[1], arm_map_pixel[1], arm_map_pixel[2]]));
         }
     }
 

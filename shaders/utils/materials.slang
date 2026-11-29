@@ -26,9 +26,12 @@ struct Material : Layerable {
         let tex1_planar_xz : float4 = sample_non_uniform(texture_base_index, sampler, world.xz * scale);
         let tex1_planar_zy : float4 = sample_non_uniform(texture_base_index, sampler, world.zy * scale);
 
-        let albedo_height : float4 = tex1_planar_xy * blending.z + tex1_planar_xz * blending.y + tex1_planar_zy * blending.x;
-        let albedo : float3 = albedo_height.xyz;
-        let height : float = pow(albedo_height.w, 2.2);
+        // this contains the albedo values AND the AO values
+        let albedo_ao : float4 = tex1_planar_xy * blending.z + tex1_planar_xz * blending.y + tex1_planar_zy * blending.x;
+        let albedo : float3 = albedo_ao.xyz;
+
+        // tex1 is stored in sRGB, must convert back to linear space
+        let ao : float = pow(albedo_ao.w, 1/2.2);
 
 
 
@@ -37,14 +40,23 @@ struct Material : Layerable {
         let tex2_planar_xz : float4 = sample_non_uniform(texture_base_index+1, sampler, world.xz * scale);
         let tex2_planar_zy : float4 = sample_non_uniform(texture_base_index+1, sampler, world.zy * scale);
 
+        // XY of normal map
         let planar_xy_without_z : float2 = tex2_planar_xy.xy * 2.0 - 1.0;
         let planar_xz_without_z : float2 = tex2_planar_xz.xy * 2.0 - 1.0;
         let planar_zy_without_z : float2 = tex2_planar_zy.xy * 2.0 - 1.0;
 
+        // [roughness(z)] + [metallic]
+        let planar_xy_rm : float2 = tex2_planar_xy.zw;
+        let planar_xz_rm : float2 = tex2_planar_xz.zw;
+        let planar_zy_rm : float2 = tex2_planar_zy.zw;
+        let roughness_metallic : float2 = planar_xy_rm * blending.z + planar_xz_rm * blending.y + planar_zy_rm * blending.x;
+
+        // reconstruct normal Z coordinate
         float3 planar_xy = float3(planar_xy_without_z.x, planar_xy_without_z.y, 1.0 - sqrt(planar_xy_without_z.x * planar_xy_without_z.x + planar_xy_without_z.y * planar_xy_without_z.y));
         float3 planar_xz = float3(planar_xz_without_z.x, planar_xz_without_z.y, 1.0 - sqrt(planar_xz_without_z.x * planar_xz_without_z.x + planar_xz_without_z.y * planar_xz_without_z.y));
         float3 planar_zy = float3(planar_zy_without_z.x, planar_zy_without_z.y, 1.0 - sqrt(planar_zy_without_z.x * planar_zy_without_z.x + planar_zy_without_z.y * planar_zy_without_z.y));
 
+        // is this even needed? we solve for the missing normal coordinate anyways...
         // planar_xy = normalize(planar_xy);
         // planar_xz = normalize(planar_xz);
         // planar_zy = normalize(planar_zy);
@@ -59,7 +71,7 @@ struct Material : Layerable {
         float3 normalz = float3(planar_xy.xy * normal_strength + normal.xy, normal.z) * blending.z;
         normal = normalize(normalx.zyx + normaly.xzy + normalz.xyz);
 
-        return Layer(albedo, normal, float3(1.0, 1.0, 0));
+        return Layer(albedo, normal, float3(ao, roughness_metallic.x, roughness_metallic.y));
     }
 
     Layer sample_layer_uv(float2 uvs) {
@@ -67,6 +79,22 @@ struct Material : Layerable {
         // float3 arm = sample_triplanar(mat.base_texture_index + 1, world, normal);
         // float3 normal = normalize(sample_triplanar_normal(mat.base_texture_index + 2, world, normal));
         return Layer(0, 0, 0);
+    }
+
+    Layer sample_layer_uv_tangent_space_normals(float2 uvs) {
+        let sampler = samplers[LINEAR_UNCAMPLED_SAMPLER_IDX];
+        
+        // sample tex1, contains albedo and AO
+        float4 albedo_ao = sample_non_uniform(meta.packed_base_index_with_flags, sampler, uvs);
+        
+        // sample tex2, contains normal (xy), roughness, metallic
+        float4 normal_xy_roughness_metallic = sample_non_uniform(meta.packed_base_index_with_flags + 1, sampler, uvs);
+        float2 normal_xy = normal_xy_roughness_metallic.xy*2.0-1.0;
+
+        float3 albedo = albedo_ao.xyz;
+        float3 tangent_normal = float3(normal_xy.x, normal_xy.y, 1.0 - sqrt(normal_xy.x * normal_xy.x + normal_xy.y * normal_xy.y));
+        float3 arm = float3(albedo_ao.x, normal_xy_roughness_metallic.z, normal_xy_roughness_metallic.w);
+        return Layer(albedo, tangent_normal, arm);
     }
 }
 

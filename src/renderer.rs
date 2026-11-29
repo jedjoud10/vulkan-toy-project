@@ -1653,7 +1653,7 @@ impl InternalApp {
         // render models
         self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED]);
         for (_, model) in self.models.iter().enumerate() {
-            model.render(cmd, &self.device, self.main_pipeline_layout, &self.materials);
+            model.render(cmd, &self.device, self.main_pipeline_layout);
         }
         
         self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_INSTANCED]);
@@ -1666,7 +1666,7 @@ impl InternalApp {
                 instances.push(vek::Vec3::new(x as f32 * -2f32, 15f32, -y as f32 * 2f32));
             }
         } 
-        model.render_instanced(cmd, &self.device, self.main_pipeline_layout, &self.materials, &instances, scratch_buffer);
+        model.render_instanced(cmd, &self.device, self.main_pipeline_layout, &instances, scratch_buffer);
         
 
         // render chunks

@@ -139,12 +139,12 @@ impl Model {
         self.instance.transform = vk::TransformMatrixKHR { matrix } 
     }
 
-    pub unsafe fn render(&self, cmd: vk::CommandBuffer, device: &ash::Device, pipeline_layout: vk::PipelineLayout, materials: &[Material]) {
+    pub unsafe fn render(&self, cmd: vk::CommandBuffer, device: &ash::Device, pipeline_layout: vk::PipelineLayout) {
         #[derive(Clone, Copy, Pod, Zeroable)]
         #[repr(C)]
         struct PushConstant {
             object_to_world: vek::Mat4<f32>,
-            albedo_sampled_image_index: u32,
+            material_index: u32,
             _padding: u32,
 
             vertex_buffer_address: vk::DeviceAddress,
@@ -154,7 +154,7 @@ impl Model {
 
         let pc = PushConstant {
             object_to_world: self.object_to_world,
-            albedo_sampled_image_index: materials[self.material_index as usize].base_index,
+            material_index: self.material_index,
             vertex_buffer_address: self.vertex_positions_buffer.address,
             normal_buffer_address: self.vertex_normals_buffer.address,
             uv_buffer_address: self.vertex_uvs_buffer.address,
@@ -167,12 +167,12 @@ impl Model {
         device.cmd_draw_indexed(cmd, self.index_count as u32, 1, 0, 0, 0);
     }
 
-    pub unsafe fn render_instanced(&self, cmd: vk::CommandBuffer, device: &ash::Device, pipeline_layout: vk::PipelineLayout, materials: &[Material], instances: &[vek::Vec3<f32>], scratchy: &mut buffer::ScratchBuffer) {
+    pub unsafe fn render_instanced(&self, cmd: vk::CommandBuffer, device: &ash::Device, pipeline_layout: vk::PipelineLayout, instances: &[vek::Vec3<f32>], scratchy: &mut buffer::ScratchBuffer) {
         #[derive(Clone, Copy, Pod, Zeroable)]
         #[repr(C)]
         struct PushConstant {
             object_to_world: vek::Mat4<f32>,
-            albedo_sampled_image_index: u32,
+            material_index: u32,
             _padding: u32,
 
             vertex_buffer_address: vk::DeviceAddress,
@@ -183,7 +183,7 @@ impl Model {
 
         let pc = PushConstant {
             object_to_world: vek::Mat4::identity(),
-            albedo_sampled_image_index: materials[self.material_index as usize].base_index,
+            material_index: self.material_index,
             vertex_buffer_address: self.vertex_positions_buffer.address,
             normal_buffer_address: self.vertex_normals_buffer.address,
             uv_buffer_address: self.vertex_uvs_buffer.address,
