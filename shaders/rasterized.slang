@@ -62,21 +62,59 @@ float4 frag_main(VertexOutput in_vert, uniform PushConstants pc) : SV_Target {
     float3 tangent = normalize(duv2.y * dp1 - duv1.y * dp2);
     float3 bitangent = normalize(-duv2.x * dp1 + duv1.x * dp2);
     float3x3 tbn = float3x3(tangent, bitangent, normal);
-            
+    float3x3 invtbn = transpose(tbn);
     float3 world = in_vert.world_pos;
-    float3 view = -normalize(in_vert.world_pos - uniforms.position.xyz);  
+    float3 view = -normalize(in_vert.world_pos - uniforms.position.xyz);
 
     if ((uniforms.toggles_bitmask & 1) == 1) {
         normal = normalize(in_vert.world_normal);
     }
-
     // sample material
-    Material material = Material.load(pc.material_index);
-    Layer sampled_layer = material.sample_layer_uv_tangent_space_normals(in_vert.uv);
+    Material material = Material.load(4);
+
+    float step_size = 0.0003;
+    float min_ray_height_increment = 0.0002;
+    float height_offset = 0.1;
+    float sampled_height_mul = 0.5;
+    float ray_height_mul = 100;
+    float max_depth = 1.0;
+
+    float2 uvs = in_vert.uv;
+    float ray_height = 0;
+    float2 lastuv = uvs;
+    float last_sampled_height;
+    for (int i = 0; i < 64; i++) {
+        float3 step = -view * step_size;
+        world += step;
+
+        // transform WORLD space normal to TANGENT space
+        float3 uvoffset = mul(step, invtbn);
+        uvs += uvoffset.xy;
+
+
+        ray_height += max(-dot(normal, step), min_ray_height_increment);
+        
+        Layer sampled_layer = material.sample_layer_uv_tangent_space_normals(uvs);
+
+        float sampled_height = (1 - sampled_layer.arm.x) * sampled_height_mul;
+
+        if (sampled_height < ray_height * ray_height_mul + height_offset) {
+            break;
+        }
+        
+        if (ray_height > max_depth) {
+            break;
+        }
+
+        lastuv = uvs;
+        last_sampled_height = sampled_height;
+    }
+
+    Layer sampled_layer = material.sample_layer_uv_tangent_space_normals(uvs);
 
     // calculate world space normal perturbed by sampled tangent normal map
     if ((uniforms.toggles_bitmask & 2) == 2) {
-        normal = normalize(mul(sampled_layer.normal, tbn)); 
+        normal = normalize(mul(sampled_layer.normal, tbn));
     }
 
     // construct PBR data
