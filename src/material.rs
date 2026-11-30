@@ -58,7 +58,7 @@ fn load_dynamic_image(image_file_bytes: &[u8], size: u32) -> image::DynamicImage
 
 
 fn store_in_channel_old(
-    arm_texture: &mut image::FlatSamples<Vec<u8>>, 
+    pixels: &mut [[u8; 3]], 
     single_channel_image: image::DynamicImage,
     channel: u32,
     size: u32
@@ -71,7 +71,7 @@ fn store_in_channel_old(
 
     for x in 0..size {
         for y in 0..size {
-            *arm_texture.get_mut_sample(channel as u8, x, y).unwrap() = single_channel_image.get_pixel(x, y).0[0];
+            pixels[(x + y*size) as usize][channel as usize] = single_channel_image.get_pixel(x, y).0[0];
         }
     }
 }
@@ -136,31 +136,9 @@ impl Material {
         let albedo_data = load_channel_map_from_zipped_archive(name, &["diff", "col"], &mut stream).expect("could not read albedo map");
         let normal_data = load_channel_map_from_zipped_archive(name, &["nor_gl"], &mut stream).expect("could not read normal map");
         let arm_data = load_channel_map_from_zipped_archive(name, &["arm"], &mut stream).expect("could not read arm map");
-        let height_data = load_channel_map_from_zipped_archive(name, &["height"], &mut stream);        
+        let height_data = load_channel_map_from_zipped_archive(name, &["height", "disp"], &mut stream);        
         
-        let size = CONST_TEXTURE_RESOLUTION;
-        
-        let mut albedo_texture_data: Option<image::DynamicImage> = None;
-        let mut normal_texture_data: Option<image::DynamicImage> = None;
-        let mut arm_texture_data: Option<image::DynamicImage> = None;
-        let mut height_texture_data: Option<image::DynamicImage> = None;
-        
-        rayon::scope(|scope| {
-            scope.spawn(|_| albedo_texture_data = Some(load_dynamic_image(&albedo_data, size)));
-            scope.spawn(|_| normal_texture_data = Some(load_dynamic_image(&normal_data, size)));
-            scope.spawn(|_| arm_texture_data = Some(load_dynamic_image(&arm_data, size)));
-            scope.spawn(|_| height_texture_data = height_data.map(|height_data| load_dynamic_image(&height_data, size)));
-        });
-
-        let mut flags = GpuMaterialFlags::empty();
-        if height_texture_data.is_some() {
-            flags |= GpuMaterialFlags::HAS_HEIGHT_MAP;
-        }
-
-        let tex1 = create_tex1_from_maps(ctx, size, albedo_texture_data.expect("missing albedo map"), height_texture_data, arm_texture_data.as_ref().expect("missing ARM map"));
-        let tex2 = create_tex2_from_maps(ctx, size, normal_texture_data.expect("missing normal map"), arm_texture_data.expect("missing ARM map"));
-        
-
+        let (tex1, tex2) = load_from_maps_and_upload_tex1_tex2(ctx, &albedo_data, &normal_data, &arm_data, height_data.as_deref());
 
         Self {
             tex1,
@@ -194,28 +172,39 @@ impl Material {
         // AO: 1
         // ROUGHNESS: 1
         // METALLIC: 0
-        let (pixels, _) = arm_texture.samples.as_chunks_mut::<3>();
+        let (mut pixels, _) = arm_texture.samples.as_chunks_mut::<3>();
         pixels.fill([u8::MAX, u8::MAX, 0]);
 
         if let Some(ao_image_file_bytes) = load_file("ao") {
             let dynamic_image = image::load_from_memory(&ao_image_file_bytes).unwrap();
-            store_in_channel_old(&mut arm_texture, dynamic_image, 0, size);
+            store_in_channel_old(&mut pixels, dynamic_image, 0, size);
         }
 
         if let Some(ao_image_file_bytes) = load_file("roughness") {
             let dynamic_image = image::load_from_memory(&ao_image_file_bytes).unwrap();
-            store_in_channel_old(&mut arm_texture, dynamic_image, 1, size);
+            store_in_channel_old(&mut pixels, dynamic_image, 1, size);
         }
 
         if let Some(ao_image_file_bytes) = load_file("metallic") {
             let dynamic_image = image::load_from_memory(&ao_image_file_bytes).unwrap();
-            store_in_channel_old(&mut arm_texture, dynamic_image, 2, size);
+            store_in_channel_old(&mut pixels, dynamic_image, 2, size);
         }
         
         let arm_dynamic_image = image::DynamicImage::ImageRgb8(image::RgbImage::from_vec(size, size, arm_texture.samples).unwrap());
-        
-        let tex1 = create_tex1_from_maps(ctx, size, image::load_from_memory(albedo_texture_bytes).expect("missing albedo map"), None, &arm_dynamic_image);
-        let tex2 = create_tex2_from_maps(ctx, size, image::load_from_memory(normal_texture_bytes).expect("missing normal map"), arm_dynamic_image);
+        let albedo_texture_data = image::load_from_memory(albedo_texture_bytes).expect("missing albedo map");
+        let normal_texture_data = image::load_from_memory(normal_texture_bytes).expect("missing normal map");
+
+        let albedo_texture_data = &albedo_texture_data;
+        let normal_texture_data = &normal_texture_data;
+        let arm_texture_data = &arm_dynamic_image;
+
+        let mut tex1: Texture = Texture::null(); 
+        let mut tex2: Texture = Texture::null();
+
+        rayon::scope(|scope| {
+            scope.spawn(|_| tex1 = create_tex1_from_maps(ctx, size, albedo_texture_data, None, arm_texture_data));
+            scope.spawn(|_| tex2 = create_tex2_from_maps(ctx, size, normal_texture_data, arm_texture_data));
+        });
         
         Self {
             tex1,
@@ -238,19 +227,59 @@ impl Material {
     }
 }
 
+unsafe fn load_from_maps_and_upload_tex1_tex2(
+    ctx: &GraphicsContext<'_>,
+    albedo_data: &[u8],
+    normal_data: &[u8],
+    arm_data: &[u8],
+    height_data: Option<&[u8]>) -> (Texture, Texture) {
+    let size = CONST_TEXTURE_RESOLUTION;
+        
+    let mut albedo_texture_data: Option<image::DynamicImage> = None;
+    let mut normal_texture_data: Option<image::DynamicImage> = None;
+    let mut arm_texture_data: Option<image::DynamicImage> = None;
+    let mut height_texture_data: Option<image::DynamicImage> = None;
+        
+    rayon::scope(|scope| {
+        scope.spawn(|_| albedo_texture_data = Some(load_dynamic_image(&albedo_data, size)));
+        scope.spawn(|_| normal_texture_data = Some(load_dynamic_image(&normal_data, size)));
+        scope.spawn(|_| arm_texture_data = Some(load_dynamic_image(&arm_data, size)));
+        scope.spawn(|_| height_texture_data = height_data.map(|height_data| load_dynamic_image(&height_data, size)));
+    });
+
+    let mut flags = GpuMaterialFlags::empty();
+    if height_texture_data.is_some() {
+        flags |= GpuMaterialFlags::HAS_HEIGHT_MAP;
+    }
+        
+
+    let mut tex1: Texture = Texture::null();
+    let mut tex2: Texture = Texture::null();
+        
+    let albedo_texture_data = albedo_texture_data.as_ref().expect("missing albedo map");
+    let normal_texture_data = normal_texture_data.as_ref().expect("missing albedo map");
+    let arm_texture_data = arm_texture_data.as_ref().expect("missing albedo map");
+
+    rayon::scope(|scope| {
+        scope.spawn(|_| tex1 = create_tex1_from_maps(ctx, size, albedo_texture_data, height_texture_data, arm_texture_data));
+        scope.spawn(|_| tex2 = create_tex2_from_maps(ctx, size, normal_texture_data, arm_texture_data));
+    });
+
+    (tex1, tex2)
+}
+
 unsafe fn create_tex1_from_maps(
     ctx: &GraphicsContext<'_>,
     size: u32,
-    albedo_texture_data: image::DynamicImage,
+    albedo_texture_data: &image::DynamicImage,
     height_texture_data: Option<image::DynamicImage>,
     arm_texture_data: &image::DynamicImage
 ) -> Texture {
     let mut image = image::RgbaImage::new(size, size);
 
-    // if let Some(height_texture_data) = height_texture_data {
-    //     log::debug!("heightmap available, writing to alpha of TEX1");
-    //     store_in_channel(dst, &height_texture_data, 3, 0, size);
-    // }
+    if height_texture_data.is_some() {
+        log::debug!("HEIGHT map available, using that instead of AO map in TEX1");
+    }
 
     for x in 0..size {
         for y in 0..size {
@@ -259,8 +288,13 @@ unsafe fn create_tex1_from_maps(
             
             let mut pixel = albedo_map_pixel;
             
-            // AO value is stored in the ALPHA of the albedo map!
-            pixel[3] = arm_map_pixel[0];
+            // if heightmap is present, we store heightmap data in the alpha channel of tex1
+            // if not present, we store AO instead
+            if let Some(height_image) = height_texture_data.as_ref() {
+                pixel[3] = height_image.get_pixel(x, y).0[0];
+            } else {
+                pixel[3] = arm_map_pixel[0];
+            }
 
             image.put_pixel(x, y, image::Rgba(pixel));
         }
@@ -275,16 +309,11 @@ unsafe fn create_tex1_from_maps(
 unsafe fn create_tex2_from_maps(
     ctx: &GraphicsContext<'_>,
     size: u32,
-    normal_texture_data: image::DynamicImage,
-    arm_texture_data: image::DynamicImage
+    normal_texture_data: &image::DynamicImage,
+    arm_texture_data: &image::DynamicImage
 ) -> Texture {
     let mut image = image::RgbaImage::new(size, size);
 
-    // let dst: &mut image::ImageBuffer<image::Rgba<u8>, Vec<u8>> = dynamic_image.as_mut_rgba8().unwrap();
-    // copy albedo map to rgb of tex1
-    // let mut dst = dst.as_flat_samples_mut();
-    // dst.as_mut_slice().copy_from_slice(albedo_dynamic_image.as_flat_samples().as_slice());
-    // dynamic_image.copy_from(&normal_texture_data, 0, 0).unwrap();
     for x in 0..size {
         for y in 0..size {
             let normal_map_pixel = normal_texture_data.get_pixel(x, y).0;

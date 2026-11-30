@@ -93,7 +93,7 @@ struct Material : Layerable {
 
         float3 albedo = albedo_ao.xyz;
         float3 tangent_normal = float3(normal_xy.x, normal_xy.y, 1.0 - sqrt(normal_xy.x * normal_xy.x + normal_xy.y * normal_xy.y));
-        float3 arm = float3(albedo_ao.x, normal_xy_roughness_metallic.z, normal_xy_roughness_metallic.w);
+        float3 arm = float3(albedo_ao.w, normal_xy_roughness_metallic.z, normal_xy_roughness_metallic.w);
         return Layer(albedo, tangent_normal, arm);
     }
 }
