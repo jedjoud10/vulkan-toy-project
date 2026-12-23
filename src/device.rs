@@ -5,6 +5,7 @@ use ash::vk::{self, Bool32, ExtendsDeviceCreateInfo, ExtendsPhysicalDeviceFeatur
 
 use crate::others;
 use crate::physical_device_vulkan_14_features::*;
+use crate::swapchain::SurfaceType;
 use vk::*;
 
 macro_rules! impl_extended_feature {
@@ -144,8 +145,7 @@ pub unsafe fn get_physical_device_features_and_check(instance: &ash::Instance, p
 pub unsafe fn create_device_and_queue(
     instance: &ash::Instance,
     physical_device: vk::PhysicalDevice,
-    surface_loader: &ash::khr::surface::Instance,
-    surface_khr: vk::SurfaceKHR,
+    surface_data: &Option<SurfaceType>,
     intermediates: Intermediates,
 ) -> (ash::Device, u32, vk::Queue) {
     let queue_family_properties =
@@ -153,8 +153,7 @@ pub unsafe fn create_device_and_queue(
     let queue_family_index = others::find_appropriate_queue_family_index(
         physical_device,
         queue_family_properties,
-        surface_loader,
-        surface_khr,
+        surface_data,
     ) as u32;
 
     let queue_create_info = vk::DeviceQueueCreateInfo::default()

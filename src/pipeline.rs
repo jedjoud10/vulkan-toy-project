@@ -5,6 +5,9 @@ use bytemuck::{Pod, Zeroable};
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use smallvec::SmallVec;
 
+pub type GraphicsPipelines = HashMap<&'static str, GenericGraphicsPipeline>;
+pub type ComputePipelines = HashMap<&'static str, GenericComputePipeline>;
+
 // TODO: redesign this so that it is better aligned to memory
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -476,8 +479,8 @@ struct PipelineCompilationResult {
 
 pub struct DedicatedPipelineRecompiler {
     thread: std::thread::JoinHandle<()>,
-    request_channel: std::sync::mpsc::Sender<()>,
-    result_channel: std::sync::mpsc::Receiver<Option<PipelineCompilationResult>>,
+    request_channel: crossbeam::channel::Sender<()>,
+    result_channel: crossbeam::channel::Receiver<Option<PipelineCompilationResult>>,
     pub recompiling: bool,
     pub errored: bool,
     pub last_time_taken: f32,
@@ -537,8 +540,8 @@ impl DedicatedPipelineRecompiler {
 }
 
 pub fn spool_up_dedicated_compilation_thread(settings: Vec<PipelineCreateSettings>, compiler: PipelineCompilationContext) -> DedicatedPipelineRecompiler {
-    let (tx_req, rx_req) = std::sync::mpsc::channel::<()>();
-    let (tx_res, rx_res) = std::sync::mpsc::channel::<Option<PipelineCompilationResult>>();
+    let (tx_req, rx_req) = crossbeam::channel::unbounded::<()>();
+    let (tx_res, rx_res) = crossbeam::channel::unbounded::<Option<PipelineCompilationResult>>();
 
     let thread = std::thread::spawn(move || {
         loop {                

@@ -6,7 +6,7 @@ use noise::NoiseFn;
 use rand::{RngExt, SeedableRng};
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator};
 
-use crate::{renderer::GraphicsContext, utils::{index_to_offset, offset_to_index}};
+use crate::{context::GraphicsContext, texture::Texture, utils::{index_to_offset, offset_to_index}};
 
 
 // from https://github.com/jedjoud10/vulkan-toy-project/blob/d3ae7315d94f54a213fa6a757dd69f45cb8eb8b2/src/voxel.rs
@@ -17,7 +17,7 @@ pub unsafe fn create_texture_3d(
     mips: Option<u32>,
     name: &'static str
 ) -> Texture3D {
-    let GraphicsContext {
+    let crate::context::InnerGraphicsContext {
         device,
         queue_family_index,
         host_image_copy_device,
@@ -433,8 +433,11 @@ pub struct Texture3D {
     pub specific_mip_image_views: Option<Vec<vk::ImageView>>,
 }
 
-impl Texture3D {
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+impl Drop for Texture3D {
+    fn drop(&mut self) {
+        todo!()
+
+        /*
         if let Some(mips) =  self.specific_mip_image_views {
             for mip in mips {
                 device.destroy_image_view(mip, None);
@@ -444,5 +447,6 @@ impl Texture3D {
         device.destroy_image_view(self.image_view, None);
         device.destroy_image(self.image, None);
         allocator.free(self.allocation).unwrap();
+         */
     }
 }

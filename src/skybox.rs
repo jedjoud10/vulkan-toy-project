@@ -1,7 +1,7 @@
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 
-use crate::renderer::GraphicsContext;
+use crate::context::GraphicsContext;
 pub struct Skybox {
     pub skybox_image: vk::Image,
     pub skybox_image_view: vk::ImageView,
@@ -50,17 +50,17 @@ const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 pub unsafe fn create_skybox(
     ctx: &GraphicsContext,
 ) -> Skybox {
-    let GraphicsContext {
+    let crate::context::InnerGraphicsContext {
         device,
         queue_family_index,
         host_image_copy_device,
         allocator,
         debug_marker,
         ..
-    } = *ctx;
+    } = ctx;
 
     let mut allocator = allocator.lock().unwrap();
-    let queue_family_indices = [queue_family_index];
+    let queue_family_indices = [*queue_family_index];
     
     let skybox_image_create_info = vk::ImageCreateInfo::default()
         .extent(vk::Extent3D {

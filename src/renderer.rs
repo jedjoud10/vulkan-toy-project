@@ -78,33 +78,13 @@ const RASTERIZED_MS_CHUNKS: &str = "rasterized_ms_chunk";
 const RASTERIZED_MS_GENERATED_GRASS_SPV: &str = "rasterized_ms_generated_grass";
 
 
-pub struct GraphicsContext<'a> {
-    pub device: &'a ash::Device,
-    pub pool: vk::CommandPool,
-    pub queue: vk::Queue,
-    pub queue_family_index: u32,
-    pub mesh_shader_device: &'a ash::ext::mesh_shader::Device,
-    pub extended_dynamic_state3_device: &'a ash::ext::extended_dynamic_state3::Device,
-    pub acceleration_structure_device: &'a ash::khr::acceleration_structure::Device,
-    pub host_image_copy_device: &'a ash::ext::host_image_copy::Device,
-    
-    pub allocator: &'a Mutex<gpu_allocator::vulkan::Allocator>,
-    pub debug_marker: &'a debug::DebugMarker,
-    pub main_descriptor_set_layout: vk::DescriptorSetLayout,
-    pub main_pipeline_layout: vk::PipelineLayout,
-    pub descriptor_pool: vk::DescriptorPool,
-}
-
 macro_rules! dbgtext_writeln {
     ($dst:expr, $($arg:tt)*) => {
         writeln!($dst, $($arg)*).unwrap();
     };
 }
 
-
-pub type GraphicsPipelines = HashMap<&'static str, pipeline::GenericGraphicsPipeline>;
-pub type ComputePipelines = HashMap<&'static str, pipeline::GenericComputePipeline>;
-
+/*
 pub struct InternalApp {
     // entry, physical device, logical device
     entry: ash::Entry,
@@ -877,7 +857,6 @@ impl InternalApp {
             });
             */
         // }
-        // */
 
 
 
@@ -2051,6 +2030,8 @@ impl InternalApp {
         log::info!("everything is done!");
     }
 }
+
+*/
 
 fn create_pipeline_create_settings(args: &crate::Args) -> Vec<pipeline::PipelineCreateSettings> {
     let spec_constants_bitflags = if args.readback_performance_queries { 1u32 } else { 0 };

@@ -6,7 +6,7 @@ use gpu_allocator::vulkan::{Allocation, Allocator};
 use noise::NoiseFn;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
-use crate::{buffer, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, renderer::GraphicsContext};
+use crate::{buffer, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, context::GraphicsContext};
 
 pub struct Chunk {    
     pub persistent_mesh_instance_key: Option<slotmap::DefaultKey>,

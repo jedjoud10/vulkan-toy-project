@@ -3,7 +3,7 @@ use std::io::Read;
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 
-use crate::renderer::GraphicsContext;
+use crate::context::GraphicsContext;
 
 pub struct Texture {
     pub image: vk::Image,
@@ -19,11 +19,17 @@ impl Texture {
             allocation: Allocation::default(),
         }
     }
+}
 
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+impl Drop for Texture {
+    fn drop(&mut self) {
+        todo!()
+
+        /*
         device.destroy_image_view(self.image_view, None);
         device.destroy_image(self.image, None);
         allocator.free(self.allocation).unwrap();
+        */
     }
 }
 
@@ -41,7 +47,7 @@ pub unsafe fn create_texture(
     srgb: bool,
 ) -> Texture {
     log::debug!("creating texture ({size}x{size}) (from bytes: {})", bytes.is_some());
-    let GraphicsContext {
+    let crate::context::InnerGraphicsContext {
         device,
         queue_family_index,
         host_image_copy_device,

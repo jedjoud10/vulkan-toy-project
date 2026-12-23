@@ -6,7 +6,7 @@ use gpu_allocator::vulkan::{Allocation, Allocator};
 use image::{EncodableLayout, GenericImage, GenericImageView};
 
 use bitflags::bitflags;
-use crate::{buffer, others, per_frame_data, renderer::GraphicsContext, texture::{self, Texture, create_texture}};
+use crate::{buffer, others, per_frame_data, context::GraphicsContext, texture::{self, Texture, create_texture}};
 
 bitflags! {
     #[derive(Clone, Copy, Pod, Zeroable)]
@@ -224,11 +224,6 @@ impl Material {
             base_index: 0,
         }
     }
-
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
-        self.tex1.destroy(device, allocator);
-        self.tex2.destroy(device, allocator);
-    }
     
     pub fn add_per_frame_sampled_images(&mut self, sampled_image_infos: &mut per_frame_data::PerFrameAllocator) {
         self.base_index = sampled_image_infos.current() as u32;
@@ -239,7 +234,7 @@ impl Material {
 }
 
 unsafe fn create_tex1_from_maps(
-    ctx: &GraphicsContext<'_>,
+    ctx: &GraphicsContext,
     size: u32,
     albedo_texture_data: image::DynamicImage,
     height_texture_data: Option<image::DynamicImage>,
@@ -273,7 +268,7 @@ unsafe fn create_tex1_from_maps(
 }
 
 unsafe fn create_tex2_from_maps(
-    ctx: &GraphicsContext<'_>,
+    ctx: &GraphicsContext,
     size: u32,
     normal_texture_data: image::DynamicImage,
     arm_texture_data: image::DynamicImage

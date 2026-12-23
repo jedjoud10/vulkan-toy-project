@@ -1,0 +1,461 @@
+use ash::vk;
+use bytemuck::Pod;
+use bytemuck::Zeroable;
+use bytemuck::bytes_of;
+use bytemuck::cast_slice;
+use bytesize::ByteSize;
+use crossbeam::epoch::Owned;
+use rand::RngExt;
+use rand::SeedableRng;
+use rayon::iter::IntoParallelIterator;
+use rayon::iter::ParallelExtend;
+use rayon::iter::ParallelIterator;
+use smallvec::SmallVec;
+use crate::material::GpuMaterialInfo;
+use crate::model;
+use crate::ray_tracing;
+use crate::pipeline::ComputePipelines;
+use crate::pipeline::GraphicsPipelines;
+use crate::scene;
+use crate::texture_3d;
+use crate::query_pool_statistics;
+use crate::debug_text;
+use crate::input::Button;
+use crate::input::Input;
+use crate::material::Material;
+use crate::movement::Movement;
+use crate::per_frame_data;
+use crate::physical_device::PhysicalDeviceAndScore;
+use crate::samplers;
+use crate::query_pool_statistics::QueryPoolStatistics;
+use crate::shader_compiler;
+use crate::utils::index_to_offset;
+use crate::utils::offset_to_index;
+use crate::terrain;
+use winit::event::MouseButton;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::time::Duration;
+use std::time::Instant;
+use std::fmt::Write;
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::KeyCode;
+use winit::raw_window_handle::HasDisplayHandle;
+use winit::window::Window;
+
+use crate::swapchain;
+use crate::pipeline;
+use crate::skybox;
+use crate::buffer;
+use crate::instance;
+use crate::physical_device;
+use crate::device;
+use crate::debug;
+use crate::others;
+use crate::per_frame_data::PerFrameData;
+use crate::render_targets_data::RenderTargetsData;
+
+pub struct GraphicsContextToken(pub(crate) ());
+pub type GraphicsContext = InnerGraphicsContext;
+
+pub static GLOBAL_GRAPHICS_CONTEXT: OnceLock<InnerGraphicsContext> = OnceLock::new();
+
+pub struct SurfaceSwapchainContext {
+    surface_loader: ash::khr::surface::Instance,
+    surface_khr: vk::SurfaceKHR,
+    swapchain_format: vk::Format,
+    swapchain_loader: ash::khr::swapchain::Device,
+    swapchain: vk::SwapchainKHR,
+    swapchain_images: Vec<vk::Image>,
+    swapchain_image_views: Vec<vk::ImageView>,
+    render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
+}
+
+// SAFETY: the end-user MUST make sure that all resources are dropped before the graphics context is dropped, otherwise resources will be leaked
+// the user will be responsible for making sure that resources only live for as long as the context, we could make this a requirement using lifetimes, but since we are using one global graphics context ('static), that defeats the point
+// we don't want to clutter the entire app with lifetimes for each resource 
+// TODO: use allocation function callback to keep track of leaked Vulkan objects
+pub struct InnerGraphicsContext {
+    pub entry: ash::Entry,
+    pub device: ash::Device,
+    pub pool: vk::CommandPool,
+    pub queue: vk::Queue,
+    pub queue_family_index: u32,
+    pub mesh_shader_device: ash::ext::mesh_shader::Device,
+    pub extended_dynamic_state3_device: ash::ext::extended_dynamic_state3::Device,
+    pub acceleration_structure_device: ash::khr::acceleration_structure::Device,
+    pub host_image_copy_device: ash::ext::host_image_copy::Device,
+    
+    pub allocator: Mutex<gpu_allocator::vulkan::Allocator>,
+    pub main_descriptor_set_layout: vk::DescriptorSetLayout,
+    pub main_pipeline_layout: vk::PipelineLayout,
+    pub descriptor_pool: vk::DescriptorPool,
+    
+    pub instance: ash::Instance,
+    pub physical_device: vk::PhysicalDevice,
+    
+    pub debug_marker: debug::DebugMarker,
+    pub debug_messenger: Option<(
+        ash::ext::debug_utils::Instance,
+        vk::DebugUtilsMessengerEXT
+    )>,
+
+    pub samplers: samplers::Samplers,
+
+    pub surface_swapchain: Option<SurfaceSwapchainContext>,
+    pub frames_in_flight: Vec<PerFrameData>,
+    // render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
+        
+    pub graphics_pipelines: GraphicsPipelines,
+    pub compute_pipelines: ComputePipelines,
+    pub recompiler: pipeline::DedicatedPipelineRecompiler,
+    
+    pub timestamp_period: f32,    
+}
+
+pub struct SurfaceSettings<'a> {
+    pub raw_display_handle: raw_window_handle::RawDisplayHandle,
+    pub window: &'a Window
+}
+
+impl InnerGraphicsContext {
+    pub unsafe fn new(
+        surface_settings: Option<SurfaceSettings>,
+    ) -> Self {
+        let entry = ash::Entry::load().unwrap();
+
+        #[cfg(debug_assertions)]
+        let running_cfg_debug_assertions = true;
+
+        #[cfg(not(debug_assertions))]
+        let running_cfg_debug_assertions = false;
+
+        let debug_stuff = running_cfg_debug_assertions;
+        let instance = instance::create_instance(&entry, surface_settings.as_ref().map(|surface_settings| surface_settings.raw_display_handle), debug_stuff);
+        log::info!("created instance");
+        let debug_messenger = debug::create_debug_messenger(&entry, &instance, debug_stuff).inspect(|_x| {
+            log::info!("created debug utils messenger");
+        });
+
+
+        let surface_data = surface_settings.map(|surface_settings| {
+            log::info!("created surface");
+            others::create_surface(&instance, &entry, surface_settings.window)
+        });
+
+        let mut physical_device_candidates = instance
+            .enumerate_physical_devices()
+            .unwrap()
+            .into_iter()
+            .filter_map(|physical_device| {
+                physical_device::get_physical_device_score(
+                    physical_device,
+                    &instance,
+                    &surface_data
+                )
+            })
+            .collect::<Vec<PhysicalDeviceAndScore>>();
+        physical_device_candidates.sort_by_key(|tmp| tmp.score);
+
+        if physical_device_candidates.is_empty() {
+            log::error!("no physical device was chosen!");
+            panic!();
+        }
+        
+        let PhysicalDeviceAndScore {
+            physical_device,
+            intermediates,
+            ..
+        } = physical_device_candidates.pop().unwrap();
+
+        let mut physical_device_properties = vk::PhysicalDeviceProperties2::default();
+        instance.get_physical_device_properties2(physical_device, &mut physical_device_properties);
+        let physical_device_name = physical_device_properties.properties.device_name_as_c_str().unwrap().to_str().unwrap();
+
+        log::info!("selected physical device \"{}\"", physical_device_name);
+
+        let (device, queue_family_index, queue) = device::create_device_and_queue(
+            &instance,
+            physical_device,
+            &surface_data,
+            intermediates
+        );
+        log::info!("created device and fetched main queue");
+
+        let mesh_shader_device = ash::ext::mesh_shader::Device::new(&instance, &device);
+        let extended_dynamic_state3_device = ash::ext::extended_dynamic_state3::Device::new(&instance, &device);
+        let acceleration_structure_device = ash::khr::acceleration_structure::Device::new(&instance, &device);
+        let host_image_copy_device = ash::ext::host_image_copy::Device::new(&instance, &device);
+
+        let debug_marker = debug_messenger.is_some().then(|| {
+            let device = debug::create_debug_marker(&instance, &device);
+            log::info!("created debug marker object");
+            device
+        });
+
+        let allocator =
+            gpu_allocator::vulkan::Allocator::new(&gpu_allocator::vulkan::AllocatorCreateDesc {
+                instance: instance.clone(),
+                device: device.clone(),
+                physical_device,
+                debug_settings: gpu_allocator::AllocatorDebugSettings {
+                    log_leaks_on_shutdown: false,
+                    log_frees: false,
+                    ..Default::default()
+                },
+                buffer_device_address: true,
+                allocation_sizes: gpu_allocator::AllocationSizes::default(),
+            })
+            .unwrap();
+        log::info!("created gpu allocator");
+
+        let pool_create_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(queue_family_index)
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+        let command_pool = device.create_command_pool(&pool_create_info, None).unwrap();
+        log::info!("created cmd pool");
+
+        let (descriptor_pool, main_descriptor_set_layout) = others::create_descriptor_pool_and_bindless_descriptor_set(&device, &debug_marker);
+
+        let main_pipeline_layout = pipeline::create_bindless_pipeline_layout(&device, &debug_marker, main_descriptor_set_layout);
+        log::info!("created bindless pipeline layout");
+
+        let recompilation_context = pipeline::PipelineCompilationContext {
+            device: device.clone(),
+            debug_marker: debug_marker.clone(),
+            main_pipeline_layout: main_pipeline_layout.clone(),
+        };
+
+        // let settings = create_pipeline_create_settings(&args);
+        let settings = vec![];
+        let mut recompiler = pipeline::spool_up_dedicated_compilation_thread(settings, recompilation_context);
+        recompiler.request();
+
+        let samplers = samplers::Samplers::create_samplers(&device);
+        log::info!("created samplers");        
+
+        let allocator = Mutex::new(allocator);
+        
+        let frames_in_flight = 3;
+        let create_present_complete_semaphore = surface_data.is_some();
+        let frames_in_flight = (0..(frames_in_flight)).into_iter().map(|_| {
+            PerFrameData::create_per_frame_data(
+                &device,
+                &allocator,
+                descriptor_pool,
+                command_pool,
+                main_descriptor_set_layout,
+                &debug_marker,
+                create_present_complete_semaphore
+            )
+        }).collect::<Vec<PerFrameData>>();
+        log::info!("created {} frames in flight structures", frames_in_flight.len());
+
+        /*
+        let mut render_targets_data = RenderTargetsData::create_constant_descriptor_sets();
+        render_targets_data.recreate_rt_images_and_image_views_and_update_descriptor_sets(&mut ctx, extent, args.downscale_factor);
+        log::info!("created constant descriptor sets");
+        */
+        let timestamp_period = physical_device_properties.properties.limits.timestamp_period;
+
+
+        // let tesselation_buffer = tesselation::precompute_tesselation_buffer(&mut ctx);
+
+        /*
+        let render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]> = (0..swapchain::SWAPCHAIN_IMAGES).into_iter().map(|_| {
+            device.create_semaphore(&Default::default(), None).unwrap()
+        }).collect::<SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>>();
+        */
+
+        // let debug_text = debug_text::DebugText::new(&mut ctx);
+
+
+        // force to wait for pipeline compilation to finish
+        let mut graphics_pipelines: HashMap<&str, pipeline::GenericGraphicsPipeline> = Default::default();
+        let mut compute_pipelines: HashMap<&str, pipeline::GenericComputePipeline> = Default::default();
+        recompiler.wait(&mut graphics_pipelines, &mut compute_pipelines);
+
+        let surface_swapchain = surface_data.map(|(surface_loader, surface_khr)| {
+            let extent = vk::Extent2D {
+                width: 800,
+                height: 600,
+            };
+
+            let (swapchain_loader, swapchain, swapchain_images, swapchain_image_views, swapchain_format) = swapchain::create_swapchain(
+                &instance,
+                &surface_loader,
+                surface_khr,
+                physical_device,
+                &device,
+                extent,
+                &debug_marker,
+                None,
+            );
+            log::info!("created swapchain with {} images", swapchain_images.len());
+
+            let render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]> = (0..swapchain::SWAPCHAIN_IMAGES).into_iter().map(|_| {
+                device.create_semaphore(&Default::default(), None).unwrap()
+            }).collect::<SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>>();
+            
+            SurfaceSwapchainContext {
+                render_finished_semaphores,
+                surface_loader,
+                surface_khr,
+                swapchain_format,
+                swapchain_loader,
+                swapchain,
+                swapchain_images,
+                swapchain_image_views,
+            }
+        });
+
+        Self {
+            entry,
+            device,
+            pool: command_pool,
+            queue,
+            queue_family_index,
+            mesh_shader_device,
+            extended_dynamic_state3_device,
+            acceleration_structure_device,
+            host_image_copy_device,
+            allocator,
+            debug_marker,
+            main_descriptor_set_layout,
+            main_pipeline_layout,
+            descriptor_pool,
+            samplers,
+            instance,
+            physical_device,
+            debug_messenger,
+            surface_swapchain,
+            graphics_pipelines,
+            compute_pipelines,
+            recompiler,
+            timestamp_period,
+            frames_in_flight,
+        }
+    }
+}
+
+impl InnerGraphicsContext {
+    pub unsafe fn destroy(mut self) {
+        self.device.device_wait_idle().unwrap();
+
+        let mut allocator = self.allocator.lock().unwrap();
+        
+        for (_, graphic_pipeline) in self.graphics_pipelines {
+            graphic_pipeline.destroy(&self.device);
+        }
+        log::info!("destroyed graphic pipelines");
+
+        for (_, compute_pipeline) in self.compute_pipelines {
+            compute_pipeline.destroy(&self.device);
+        }
+        log::info!("destroyed compute pipelines");
+                
+        log::info!("waiting for all frame in flight fences...");
+        let fences = self.frames_in_flight.iter().map(|x| x.end_fence).collect::<Vec<_>>();
+        self.device
+            .wait_for_fences(&fences, true, u64::MAX)
+            .unwrap();
+        for frame in self.frames_in_flight.into_iter() {
+            frame.destroy_everything(&self.device, self.pool, &mut allocator);
+        }
+
+        drop(allocator);
+        /*
+        for sem in self.render_finished_semaphores {
+            self.device.destroy_semaphore(sem, None);
+        }
+        */
+
+        if let Some(SurfaceSwapchainContext {
+            surface_loader,
+            surface_khr,
+            swapchain_format,
+            swapchain_loader,
+            swapchain,
+            swapchain_images,
+            swapchain_image_views,
+            render_finished_semaphores
+        }) = self.surface_swapchain {
+
+            for swapchain_image_view in swapchain_image_views {
+                self.device.destroy_image_view(swapchain_image_view, None);
+            }
+            swapchain_loader.destroy_swapchain(swapchain, None);
+            log::info!("destroyed swapchain");
+
+            surface_loader.destroy_surface(surface_khr, None);
+            log::info!("destroyed surface");
+        }
+
+
+        /*
+        self.tlas.destroy(&self.acceleration_structure_device, &self.device, &mut allocator);
+        log::info!("destroyed TLAS");
+        */
+
+        self.samplers.destroy_samplers(&self.device);
+        log::info!("destroyed samplers");
+
+        self.device.destroy_command_pool(self.pool, None);
+        log::info!("destroyed cmd pool");
+        
+        self.device.destroy_descriptor_set_layout(self.main_descriptor_set_layout, None);
+        log::info!("destroyed bindless descriptor set layout");
+        
+        self.device.destroy_descriptor_pool(self.descriptor_pool, None);
+        log::info!("destroyed descriptor pool");
+
+        self.device.destroy_pipeline_layout(self.main_pipeline_layout, None);
+        log::info!("destroyed bindless pipeline layout");
+
+        let allocator = self.allocator.into_inner().unwrap();
+
+        // check for allocator memory leaks
+
+        drop(allocator);
+
+        self.device.destroy_device(None);
+        log::info!("destroyed device");
+
+        if let Some((inst, debug_messenger)) = self.debug_messenger {
+            inst.destroy_debug_utils_messenger(debug_messenger, None);
+            log::info!("destroyed debug utils messenger");
+        }
+
+        self.instance.destroy_instance(None);
+        log::info!("destroyed instance");
+
+        drop(self.entry); // DO NOT REMOVE ENTRY FROM STRUCT. NEEDED!!!
+        log::info!("everything is done!");
+    }
+}
+
+#[test]
+fn create_context() {
+    unsafe {
+        let context = InnerGraphicsContext::new(None);
+        context.destroy();
+    }
+}
+
+#[test]
+fn create_buffer() {
+    unsafe {
+        let context = InnerGraphicsContext::new(None);
+        
+        let buffer = crate::buffer::create_buffer_gpu_default_flags(&context, 1024, "test");
+        context.device.device_wait_idle().unwrap();
+        buffer.destroy(&context.device, &mut context.allocator.lock().unwrap());
+
+        context.destroy();
+    }
+}

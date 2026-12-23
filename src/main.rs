@@ -29,6 +29,7 @@ mod shader_compiler;
 mod scene;
 mod terrain;
 mod model;
+mod context;
 
 use clap::Parser;
 use std::ops::ControlFlow;
@@ -37,7 +38,7 @@ use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::WindowId;
-use renderer::InternalApp;
+// use renderer::InternalApp;
 
 
 #[derive(clap::Parser, Clone, Debug)]
@@ -74,6 +75,7 @@ struct Args {
     log_alloc_leaks: bool
 }
 
+/*
 struct App {
     internal: Option<InternalApp>,
     args: Option<Args>,
@@ -134,6 +136,7 @@ impl ApplicationHandler for App {
         input::device_event(&mut inner.input, &event);
     }
 }
+*/
 
 pub fn main() {
     let args = Args::parse();
@@ -172,7 +175,8 @@ pub fn main() {
     };
 
     let event_loop = reference.build().unwrap();
-        
+
+    /*  
     let mut app = App {
         start: Instant::now(),
         last: Instant::now(),
@@ -180,4 +184,5 @@ pub fn main() {
         args: Some(args),
     };
     event_loop.run_app(&mut app).unwrap();
+    */
 }

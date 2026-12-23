@@ -6,7 +6,7 @@ use gpu_allocator::vulkan::{Allocation, Allocator};
 use noise::NoiseFn;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
-use crate::{buffer, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, renderer::GraphicsContext};
+use crate::{buffer, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, context::GraphicsContext};
 
 use super::*;
 
@@ -96,7 +96,7 @@ impl Terrain {
         }
     }
 
-    pub unsafe fn frame(&mut self, ctx: &GraphicsContext, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &crate::renderer::ComputePipelines) {
+    pub unsafe fn frame(&mut self, ctx: &GraphicsContext, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &crate::pipeline::ComputePipelines) {
         self.persistent_renderer.pre_instance_creation_barriers(ctx, cmd);
 
         for chunk in self.destruction.drain(..) {
@@ -264,7 +264,7 @@ unsafe fn try_readback_gpu_voxels(data: &mut PerFrameChunkGenerationData, async_
     }
 }
 
-unsafe fn dispatch_multi_chunk_compute(ctx: &GraphicsContext<'_>, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &HashMap<&'static str, crate::pipeline::GenericComputePipeline>, popped: Vec<Node>) {
+unsafe fn dispatch_multi_chunk_compute(ctx: &GraphicsContext, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &HashMap<&'static str, crate::pipeline::GenericComputePipeline>, popped: Vec<Node>) {
     let full_subresource_range = vk::ImageSubresourceRange::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .level_count(1)

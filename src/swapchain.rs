@@ -4,6 +4,9 @@ use ash::vk;
 // idfk...
 pub const SWAPCHAIN_IMAGES: usize = 6;
 
+
+pub type SurfaceType = (ash::khr::surface::Instance, vk::SurfaceKHR);
+
 pub unsafe fn create_swapchain(
     instance: &ash::Instance,
     surface_loader: &ash::khr::surface::Instance,

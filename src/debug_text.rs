@@ -2,7 +2,7 @@ use ash::vk;
 use bytemuck::{Pod, Zeroable};
 use gpu_allocator::vulkan::Allocator;
 
-use crate::{buffer, renderer::GraphicsContext};
+use crate::{buffer, context::GraphicsContext};
 
 const DEBUG_TEXT_BUFFER_SIZE_BYTES: usize = 1024*4;
 

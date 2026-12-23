@@ -1,7 +1,7 @@
 
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
-use crate::{buffer::{MIN_BUFFER_ALIGNMENT, create_buffer_with_location_with_flags_super}, renderer::GraphicsContext};
+use crate::{buffer::{MIN_BUFFER_ALIGNMENT, create_buffer_with_location_with_flags_super, create_buffer_with_location_with_flags_temporary}, context::GraphicsContext};
 use super::{Buffer, create_buffer_gpu_with_flags_super};
 
 
@@ -83,12 +83,16 @@ pub unsafe fn write_with_scratch_buffer_safer(
 
 
 pub unsafe fn begin_buffer_writer(ctx: &GraphicsContext) -> ScratchBuffer {
-    ScratchBuffer::new(ctx)
+    ScratchBuffer::new(
+        &ctx.device,
+        &ctx.allocator,
+        &ctx.debug_marker
+    )
 }
 
-pub unsafe fn end_buffer_writer(ctx: &GraphicsContext<'_>, writer: ScratchBuffer) {
+pub unsafe fn end_buffer_writer(ctx: &GraphicsContext, writer: ScratchBuffer) {
     let mut lock = ctx.allocator.lock().unwrap();
-    writer.destroy(ctx.device, &mut lock);
+    writer.destroy(&ctx.device, &mut lock);
 }
 
 // TODO: scratch buffer writes don't necessarily need to take in &[u8], they could take in iterators as well
@@ -100,24 +104,24 @@ pub struct ScratchBuffer {
 }
 
 impl ScratchBuffer {
-    pub unsafe fn new(ctx: &GraphicsContext) -> Self {
-        let Buffer {
-            buffer,
-            allocation,
-            address,
-            size,
-        } = create_buffer_with_location_with_flags_super(
-            ctx,
+    pub unsafe fn new(
+        device: &ash::Device,
+        allocator: &std::sync::Mutex<gpu_allocator::vulkan::Allocator>,
+        debug_marker: &crate::debug::DebugMarker,
+    ) -> Self {
+        let (buffer, allocation, base_address) = create_buffer_with_location_with_flags_temporary(
+            device,
+            allocator,
+            debug_marker,
             SCRATCH_BUFFER_SIZE,
             "scratch buffer",
-            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR | vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
             gpu_allocator::MemoryLocation::CpuToGpu
         );
 
         ScratchBuffer {
             buffer,
-            base_address: address,
-            
+            base_address,            
             bytes_written: 0,
             allocation,
         }

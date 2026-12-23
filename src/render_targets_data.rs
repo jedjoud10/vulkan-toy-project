@@ -1,7 +1,7 @@
 use ash::vk;
 use gpu_allocator::vulkan::Allocation;
 
-use crate::{debug::DebugMarker, renderer::GraphicsContext};
+use crate::{debug::DebugMarker, context::GraphicsContext};
 
 pub struct RenderTargetsData {    
     pub rendered_image: vk::Image,
@@ -49,7 +49,7 @@ impl RenderTargetsData {
         extent: vk::Extent2D,
         scaling_factor: u32,
     ) {
-        let GraphicsContext {
+        let crate::context::InnerGraphicsContext {
             device,
             queue_family_index,
             allocator,

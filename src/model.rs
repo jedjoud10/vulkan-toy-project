@@ -2,7 +2,7 @@ use ash::vk;
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::Allocator;
 
-use crate::{buffer, debug, material::Material, others, ray_tracing, renderer::GraphicsContext, texture};
+use crate::{buffer, debug, material::Material, others, ray_tracing, context::GraphicsContext, texture};
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -11,7 +11,7 @@ pub struct GpuModelMetadata {
     pub storage_buffers_base_index: u32,
 }
 
-// pretty inefficient as there's no batching or culling of any kind
+// pretty inefficient as there's no batching or culling of any kinds
 pub struct Model {
     vertex_positions_buffer: buffer::Buffer,
     vertex_normals_buffer: buffer::Buffer,
@@ -46,6 +46,7 @@ impl Model {
             uvs.push(vek::Vec2::<f32>::from_slice(&vertex.texture[0..2]));
         }
 
+        let queue_family_index = ctx.queue_family_index;
 
         meshopt::optimize_vertex_cache_in_place(&mut indices, vertex_count);
 
@@ -65,8 +66,8 @@ impl Model {
             .dst_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR | vk::AccessFlags2::SHADER_READ)
             .size(vertex_positions_buffer.size as u64)
             .offset(0)
-            .src_queue_family_index(ctx.queue_family_index)
-            .dst_queue_family_index(ctx.queue_family_index);
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index);
         let index_buffer_barrier = vk::BufferMemoryBarrier2::default()
             .buffer(index_buffer.buffer)
             .src_stage_mask(vk::PipelineStageFlags2::COPY)
@@ -75,8 +76,8 @@ impl Model {
             .dst_access_mask(vk::AccessFlags2::ACCELERATION_STRUCTURE_READ_KHR | vk::AccessFlags2::SHADER_READ)
             .size(index_buffer.size as u64)
             .offset(0)
-            .src_queue_family_index(ctx.queue_family_index)
-            .dst_queue_family_index(ctx.queue_family_index);
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index);
         let buffer_memory_barriers = [vertex_buffer_barrier, index_buffer_barrier];
         let dep = vk::DependencyInfo::default()
             .buffer_memory_barriers(&buffer_memory_barriers);

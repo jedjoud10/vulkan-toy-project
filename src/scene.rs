@@ -6,7 +6,7 @@ use half::f16;
 use rand::{RngExt, SeedableRng};
 use vek::Clamp;
 
-use crate::{buffer, others, ray_tracing::{self, calculate_matrix}, renderer::GraphicsContext, texture_3d::{self, Texture3D}, utils::{index_to_offset, offset_to_index}};
+use crate::{buffer, others, ray_tracing::{self, calculate_matrix}, context::GraphicsContext, texture_3d::{self, Texture3D}, utils::{index_to_offset, offset_to_index}};
 
 #[derive(Default, Clone, Copy, Zeroable, Pod)]
 #[repr(C)]
@@ -385,6 +385,8 @@ impl Scene {
     }
 
     pub unsafe fn destroy(self, device: &ash::Device, acceleration_structure_device: &ash::khr::acceleration_structure::Device, mut allocator: &mut gpu_allocator::vulkan::Allocator) {
+        todo!()
+        /*
         for chunk in self.chunks {
             chunk.sdf_texture.destroy(device, allocator);
             chunk.normal_texture.destroy(device, allocator);
@@ -411,10 +413,11 @@ impl Scene {
         self.bvh_nodes_buffer.destroy(device, allocator);
         self.bvh_primitive_indices_lookup_buffer.destroy(device, allocator);
         log::info!("destroyed gpu repr");
+        */
     }
 }
 
-pub unsafe fn rebuild_gpu_scene(scene: &mut Scene, cmd: vk::CommandBuffer, scratch_buffer: &mut buffer::ScratchBuffer, mut ctx: &GraphicsContext<'_>, camera: vek::Vec3<f32>) {
+pub unsafe fn rebuild_gpu_scene(scene: &mut Scene, cmd: vk::CommandBuffer, scratch_buffer: &mut buffer::ScratchBuffer, mut ctx: &GraphicsContext, camera: vek::Vec3<f32>) {
     let chunk_sampled_images = scene.chunks.iter().map(|chunk| chunk.start_texture_sampled_binding).collect::<Vec<_>>();
 
     assert!(scene.primitive_flat_list.len() < MAX_PRIMITIVES);
@@ -585,8 +588,9 @@ pub unsafe fn dispatch_compute_chunk_sdf(
     chunks: &mut [Chunk],
     cmd: vk::CommandBuffer,
     compute_chunk_sdf_pipeline: vk::Pipeline,
-    ctx: &GraphicsContext<'_>
+    ctx: &GraphicsContext
 ) {
+    todo!();
     for _ in 0..8 {
         // pick out the chunk that has been the "stalest"
         let opt = chunks

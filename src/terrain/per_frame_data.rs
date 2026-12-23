@@ -6,7 +6,7 @@ use gpu_allocator::vulkan::{Allocation, Allocator};
 use noise::NoiseFn;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
-use crate::{buffer, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, renderer::GraphicsContext};
+use crate::{buffer, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, context::GraphicsContext};
 
 // contains an 4x4x4 volume of chunks
 // indexed using utils::offset_to_index(offset, 4)
@@ -38,8 +38,10 @@ impl PerFrameChunkGenerationData {
     }
 
     pub unsafe fn destroy(self, device: &ash::Device, cmd_pool: vk::CommandPool, allocator: &mut Allocator) {
+        /*
         self.readback_voxel_image.destroy(device, allocator);
         self.readback_voxel_buffer.destroy(device, allocator);
         self.multi_chunk_buffer.destroy(device, allocator);
+        */
     }
 }
