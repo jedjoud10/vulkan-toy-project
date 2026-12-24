@@ -75,6 +75,12 @@ pub struct SurfaceSwapchainContext {
     render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
 }
 
+
+pub struct SwapchainAcquireStats {
+    pub acquire_swapchain_duration: std::time::Duration,
+    pub wait_fence_duration: std::time::Duration,
+}
+
 pub struct SwapchainAcquireInfo {
     pub swapchain_image: vk::Image,
     pub swapchain_image_view: vk::ImageView,
@@ -82,6 +88,7 @@ pub struct SwapchainAcquireInfo {
     pub acquired_swapchain_image_index: usize,
     pub frame_in_flight_index: usize,
     pub per_frame_data: per_frame_data::PerFrameData,
+    pub stats: SwapchainAcquireStats,
 }
 
 pub struct SwapchainPresentInfo {
@@ -90,6 +97,7 @@ pub struct SwapchainPresentInfo {
     pub acquired_swapchain_image_index: usize,
     pub frame_in_flight_index: usize,
 }
+
 
 // SAFETY: the end-user MUST make sure that all resources are dropped before the graphics context is dropped, otherwise resources will be leaked
 // the user will be responsible for making sure that resources only live for as long as the context, we could make this a requirement using lifetimes, but since we are using one global graphics context ('static), that defeats the point
@@ -607,6 +615,10 @@ impl InnerGraphicsContext {
             acquired_swapchain_image_index,
             frame_in_flight_index,
             per_frame_data,
+            stats: SwapchainAcquireStats {
+                acquire_swapchain_duration: post_acquire_swapchain - pre_acquire_swapchain,
+                wait_fence_duration: post_wait_for_fence - pre_wait_for_fence,
+            }
         })
     }
 

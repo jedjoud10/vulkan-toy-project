@@ -75,6 +75,9 @@ pub trait ExtendedFeature: ExtendsDeviceCreateInfo + ExtendsPhysicalDeviceFeatur
     fn check_niceties(&self);
 }
 
+// robustness?
+impl_extended_feature!(PhysicalDeviceImageRobustnessFeatures, robust_image_access,);
+impl_extended_feature!(PhysicalDeviceRobustness2FeaturesEXT, robust_buffer_access2 robust_image_access2 null_descriptor,);
 
 impl_extended_feature!(PhysicalDeviceComputeShaderDerivativesFeaturesNV, compute_derivative_group_quads compute_derivative_group_linear,);
 impl_extended_feature!(PhysicalDeviceShaderClockFeaturesKHR, shader_subgroup_clock shader_device_clock,);
@@ -112,6 +115,11 @@ pub unsafe fn get_physical_device_features_and_check(instance: &ash::Instance, p
     features.push(Box::new(vk::PhysicalDeviceVulkan12Features::default()));
     features.push(Box::new(vk::PhysicalDeviceVulkan13Features::default()));
     features.push(Box::new(PhysicalDeviceVulkan14Features::default()));
+
+
+    features.push(Box::new(PhysicalDeviceRobustness2FeaturesEXT::default()));
+    features.push(Box::new(PhysicalDeviceImageRobustnessFeatures::default()));
+
 
     for feature in features.iter_mut() {
         physical_device_features = physical_device_features.push_next(feature.as_mut());

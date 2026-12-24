@@ -96,6 +96,8 @@ pub unsafe fn end_buffer_writer(ctx: &GraphicsContext, writer: ScratchBuffer) {
 }
 
 // TODO: scratch buffer writes don't necessarily need to take in &[u8], they could take in iterators as well
+// TODO: scratch buffers should be sparsely allocated. no need to pre-allocate 256 mB, we can allocate the scratch buffer chunks in segments of 16 mB instead or something like that.
+// should completely remedy scratch buffer overruns
 pub struct ScratchBuffer {
     pub buffer: vk::Buffer,
     pub allocation: Allocation,
