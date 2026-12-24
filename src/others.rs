@@ -4,6 +4,8 @@ use smallvec::SmallVec;
 
 use crate::{debug::DebugMarker, context::GraphicsContext, swapchain::SurfaceType};
 
+// apparently on AMD this actually allocates backing memory? or something of the sorts
+// might need to modernize and use descriptor buffer and descriptor heaps instead...
 pub const STORAGE_IMAGE_COUNT: u32 = 26000;
 pub const STORAGE_BUFFER_COUNT: u32 = 160;
 pub const UNIFORM_BUFFER_COUNT: u32 = 60;

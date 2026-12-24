@@ -76,7 +76,6 @@ pub trait ExtendedFeature: ExtendsDeviceCreateInfo + ExtendsPhysicalDeviceFeatur
 }
 
 // robustness?
-impl_extended_feature!(PhysicalDeviceImageRobustnessFeatures, robust_image_access,);
 impl_extended_feature!(PhysicalDeviceRobustness2FeaturesEXT, robust_buffer_access2 robust_image_access2 null_descriptor,);
 
 impl_extended_feature!(PhysicalDeviceComputeShaderDerivativesFeaturesNV, compute_derivative_group_quads compute_derivative_group_linear,);
@@ -90,7 +89,7 @@ impl_extended_feature!(PhysicalDeviceRayQueryFeaturesKHR, ray_query,);
 impl_extended_feature!(PhysicalDeviceRayTracingPositionFetchFeaturesKHR, ray_tracing_position_fetch,);
 impl_extended_feature!(PhysicalDeviceVulkan11Features, uniform_and_storage_buffer16_bit_access shader_draw_parameters,);
 impl_extended_feature!(PhysicalDeviceVulkan12Features, storage_buffer8_bit_access uniform_and_storage_buffer8_bit_access shader_float16 shader_int8 host_query_reset timeline_semaphore shader_sampled_image_array_non_uniform_indexing shader_storage_image_array_non_uniform_indexing shader_storage_buffer_array_non_uniform_indexing shader_storage_texel_buffer_array_non_uniform_indexing buffer_device_address buffer_device_address_capture_replay descriptor_indexing descriptor_binding_partially_bound descriptor_binding_sampled_image_update_after_bind descriptor_binding_storage_buffer_update_after_bind descriptor_binding_storage_image_update_after_bind descriptor_binding_uniform_buffer_update_after_bind descriptor_binding_variable_descriptor_count runtime_descriptor_array,);
-impl_extended_feature!(PhysicalDeviceVulkan13Features, synchronization2 maintenance4 dynamic_rendering,);
+impl_extended_feature!(PhysicalDeviceVulkan13Features, synchronization2 maintenance4 dynamic_rendering robust_image_access,);
 impl_extended_feature!(PhysicalDeviceVulkan14Features, host_image_copy,);
 
 pub struct Intermediates {
@@ -118,7 +117,6 @@ pub unsafe fn get_physical_device_features_and_check(instance: &ash::Instance, p
 
 
     features.push(Box::new(PhysicalDeviceRobustness2FeaturesEXT::default()));
-    features.push(Box::new(PhysicalDeviceImageRobustnessFeatures::default()));
 
 
     for feature in features.iter_mut() {
@@ -135,7 +133,9 @@ pub unsafe fn get_physical_device_features_and_check(instance: &ash::Instance, p
         physical_device_features.features.fill_mode_non_solid == 1 &&
         physical_device_features.features.sparse_residency_image3_d == 1 &&
         physical_device_features.features.pipeline_statistics_query == 1 &&
-        physical_device_features.features.sampler_anisotropy == 1;
+        physical_device_features.features.sampler_anisotropy == 1 &&
+        physical_device_features.features.robust_buffer_access == 1 &&
+        physical_device_features.features.shader_float64 == 1;
 
     // we are running on a modern version of vulkan, these should be enabled by default by now...
     assert!(physical_device_base_features_supported);
@@ -178,11 +178,11 @@ pub unsafe fn create_device_and_queue(
         .sparse_residency_image3_d(true)
         .fill_mode_non_solid(true)
         .pipeline_statistics_query(true)
-        .sampler_anisotropy(true);
+        .sampler_anisotropy(true)
+        .robust_buffer_access(true)
+        .shader_float64(true);
 
-    let device_extension_names = [
-        ash::khr::swapchain::NAME,
-        
+    let mut device_extension_names = vec![        
         // host / device
         ash::ext::host_query_reset::NAME,
         ash::ext::host_image_copy::NAME,
@@ -207,6 +207,10 @@ pub unsafe fn create_device_and_queue(
         ash::khr::acceleration_structure::NAME,
         ash::khr::ray_query::NAME,
     ];
+
+    if surface_data.is_some() { 
+        device_extension_names.push(ash::khr::swapchain::NAME);
+    }
 
     let device_extension_names_ptrs = device_extension_names
         .iter()

@@ -6,7 +6,10 @@ pub struct Samplers {
     pub nearest: vk::Sampler,
 }
 
+// TODO: these should be settings that are passed as arguments. not constants
 const MIP_LOD_BIAS: f32 = 0f32;
+const ENABLE_ANISOTROPY: bool = false; // 16x anisotropy causes a massive perf-hit on my HW. expected tbh 
+const MAX_ANISOTROPY: f32 = 16f32;
 
 impl Samplers {
     pub unsafe fn create_samplers(device: &ash::Device) -> Self {
@@ -18,8 +21,8 @@ impl Samplers {
             .mag_filter(vk::Filter::LINEAR)
             .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
             .mip_lod_bias(MIP_LOD_BIAS)
-            .max_anisotropy(16.0)
-            .anisotropy_enable(true)
+            .max_anisotropy(MAX_ANISOTROPY)
+            .anisotropy_enable(ENABLE_ANISOTROPY)
             .max_lod(100f32)
             .min_lod(0f32);
         let linear_unclamped = device.create_sampler(&linear_unclamped_create_info, None).unwrap();

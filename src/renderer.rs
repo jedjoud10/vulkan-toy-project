@@ -147,10 +147,18 @@ impl InternalApp {
             }
         }
 
-        let mut ctx = crate::context::GraphicsContext::new(Some(crate::context::SurfaceSettings {
+        let surface_settings = Some(crate::context::SurfaceSettings {
             raw_display_handle,
             window: window.clone()
-        }));
+        });
+
+        let context_settings = crate::context::ContextSettings {
+            log_alloc_leaks_on_shutdown: args.log_alloc_leaks,
+            pipeline_settings: create_pipeline_create_settings(args.readback_performance_queries, args.downscale_factor),
+            frames_in_flight: 3,
+        };
+
+        let mut ctx = crate::context::GraphicsContext::new(surface_settings, context_settings);
 
         for i in 0..ctx.frames_in_flight.len() {
             let chunk_generation: crate::terrain::PerFrameChunkGenerationData = crate::terrain::PerFrameChunkGenerationData::create(&ctx);
@@ -356,23 +364,20 @@ impl InternalApp {
             acquired_swapchain_image_index,
             frame_in_flight_index,
             mut per_frame_data,
-            stats,
+            wait_fence_duration,
+            acquire_swapchain_duration,
             ..
         } = data;
 
         let PerFrameData {
             main_descriptor_set,
-            end_fence,
             cmd,
-            query_pool,
-            pipeline_statistics_query_pool,
             scratch_buffer,
-            present_complete_semaphore,
             other_data,
+            ..
         } = &mut per_frame_data;
 
         let main_descriptor_set = *main_descriptor_set;
-        let end_fence = *end_fence;
         let cmd = *cmd;
 
         let hash_map = other_data;
@@ -465,11 +470,14 @@ impl InternalApp {
             &[]
         );
 
-
+        
+        let queue_family_index = self.context.queue_family_index;
         let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
         device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+        scratch_buffer.begin_of_cmd_recording(queue_family_index, device, cmd);
+
         let cpu_cmd_record_start = Instant::now();
         
         // TODO: UNCOMMENT THESE ARE IMPORTANT!!!
@@ -496,8 +504,10 @@ impl InternalApp {
 
         dbgtext_writeln!(&mut self.debug_text, "CPU delta: {:.2}ms", delta*1000f32);
         dbgtext_writeln!(&mut self.debug_text, "CPU command buffer record duration: {:.2}ms", self.last_frame_cpu_cmd_record_duration.as_micros() as f32 / 1000.0f32);
-        dbgtext_writeln!(&mut self.debug_text, "CPU fence wait duration: {:.2}ms", stats.wait_fence_duration.as_micros() as f32 / 1000.0f32);
-        dbgtext_writeln!(&mut self.debug_text, "CPU fence acquire swapchain duration: {:.2}ms", stats.acquire_swapchain_duration.as_micros() as f32 / 1000.0f32);
+        dbgtext_writeln!(&mut self.debug_text, "CPU fence wait duration: {:.2}ms", wait_fence_duration.as_micros() as f32 / 1000.0f32);
+        dbgtext_writeln!(&mut self.debug_text, "CPU fence acquire swapchain duration: {:.2}ms", acquire_swapchain_duration.as_micros() as f32 / 1000.0f32);
+        dbgtext_writeln!(&mut self.debug_text, "largest scratch buffer allocation: {}", ByteSize::b(scratch_buffer.stats.largest_allocation_ever as u64).display());
+        dbgtext_writeln!(&mut self.debug_text, "last-frame scratch buffer size: {}", ByteSize::b(scratch_buffer.stats.last_frame_allocation_size as u64).display());
 
         // hi
 

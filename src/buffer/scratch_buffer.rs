@@ -95,6 +95,12 @@ pub unsafe fn end_buffer_writer(ctx: &GraphicsContext, writer: ScratchBuffer) {
     writer.destroy(&ctx.device, &mut lock);
 }
 
+#[derive(Default)]
+pub struct ScratchBufferStats {
+    pub largest_allocation_ever: usize,
+    pub last_frame_allocation_size: usize,
+}
+
 // TODO: scratch buffer writes don't necessarily need to take in &[u8], they could take in iterators as well
 // TODO: scratch buffers should be sparsely allocated. no need to pre-allocate 256 mB, we can allocate the scratch buffer chunks in segments of 16 mB instead or something like that.
 // should completely remedy scratch buffer overruns
@@ -103,6 +109,7 @@ pub struct ScratchBuffer {
     pub allocation: Allocation,
     pub base_address: u64,
     pub bytes_written: usize,
+    pub stats: ScratchBufferStats,
 }
 
 impl ScratchBuffer {
@@ -126,6 +133,7 @@ impl ScratchBuffer {
             base_address,            
             bytes_written: 0,
             allocation,
+            stats: ScratchBufferStats::default()
         }
     }
 
@@ -135,6 +143,8 @@ impl ScratchBuffer {
     }
 
     pub unsafe fn begin_of_cmd_recording(&mut self, queue_family_index: u32, device: &ash::Device, cmd: vk::CommandBuffer) {
+        self.stats.last_frame_allocation_size = self.bytes_written;
+
         self.bytes_written = 0;
         let barrier = vk::BufferMemoryBarrier2::default()
             .buffer(self.buffer)
@@ -163,6 +173,8 @@ impl ScratchBuffer {
 
         let prev = self.bytes_written;
         self.bytes_written += bytes.len();
+
+        self.stats.largest_allocation_ever = self.stats.largest_allocation_ever.max(bytes.len());
         
         WrittenBytes {
             buffer_device_address_start: self.base_address + prev as u64,
@@ -187,6 +199,8 @@ impl ScratchBuffer {
 
         let prev = bytes_written_aligned as u64;
         self.bytes_written = bytes_written_aligned + bytes.len();
+
+        self.stats.largest_allocation_ever = self.stats.largest_allocation_ever.max(bytes.len());
         
         WrittenBytes {
             buffer_device_address_start: self.base_address + prev as u64,
