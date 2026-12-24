@@ -28,6 +28,18 @@ struct GpuModelMetadata {
 
 struct GpuMaterialMetadata {
     uint32_t packed_base_index_with_flags;
+
+    uint get_texture_base_index() {
+        return packed_base_index_with_flags & 0x00FFFFFF;
+    }
+
+    uint get_flags() {
+        return (packed_base_index_with_flags >> 24) & 0xFF;
+    }
+
+    bool has_height_map() {
+        return (get_flags() & 1) != 0;
+    }
 }
 
 struct PostProcessPushConstants {
@@ -140,6 +152,13 @@ public static UniformThing uniforms;
 // vxgi spec constants
 [SpecializationConstant] const uint VXGI_TEXTURE_SIZE = 128;
 
+float4 sample(uint k, SamplerState s, float2 uv) {
+    return sampled_images[k].Sample(s, uv);
+}
+
+float4 sample_grad(uint k, SamplerState s, float2 uv, float2 gradx, float2 grady) {
+    return sampled_images[k].SampleGrad(s, uv, gradx, grady);
+}
 
 float4 sample_non_uniform(uint k, SamplerState s, float2 uv) {
     // https://gist.github.com/JuanDiegoMontoya/55482fc04d70e83729bb9528ecdc1c61 

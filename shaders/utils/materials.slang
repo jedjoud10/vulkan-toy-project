@@ -12,7 +12,7 @@ struct Material : Layerable {
     }
 
     Layer sample_layer_triplanar(float3 world, float3 normal) {
-        uint texture_base_index = meta.packed_base_index_with_flags & 0x00FFFFFF;
+        uint texture_base_index = meta.get_texture_base_index();
 
         let sampler = samplers[LINEAR_UNCAMPLED_SAMPLER_IDX];
         let scale = TRIPLANAR_SCALE;
@@ -85,15 +85,17 @@ struct Material : Layerable {
         let sampler = samplers[LINEAR_UNCAMPLED_SAMPLER_IDX];
         
         // sample tex1, contains albedo and AO
-        float4 albedo_ao = sample_non_uniform(meta.packed_base_index_with_flags, sampler, uvs);
+        float4 albedo_ao = sample(meta.packed_base_index_with_flags, sampler, uvs);
         
         // sample tex2, contains normal (xy), roughness, metallic
-        float4 normal_xy_roughness_metallic = sample_non_uniform(meta.packed_base_index_with_flags + 1, sampler, uvs);
+        float4 normal_xy_roughness_metallic = sample(meta.packed_base_index_with_flags + 1, sampler, uvs);
         float2 normal_xy = normal_xy_roughness_metallic.xy*2.0-1.0;
+
+        normal_xy.y *= -1;
 
         float3 albedo = albedo_ao.xyz;
         float3 tangent_normal = float3(normal_xy.x, normal_xy.y, 1.0 - sqrt(normal_xy.x * normal_xy.x + normal_xy.y * normal_xy.y));
-        float3 arm = float3(albedo_ao.x, normal_xy_roughness_metallic.z, normal_xy_roughness_metallic.w);
+        float3 arm = float3(albedo_ao.w, normal_xy_roughness_metallic.z, normal_xy_roughness_metallic.w);
         return Layer(albedo, tangent_normal, arm);
     }
 }

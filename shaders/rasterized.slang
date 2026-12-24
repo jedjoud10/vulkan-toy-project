@@ -2,6 +2,7 @@
 #include "utils/pbr.slang"
 #include "utils/bindless.slang"
 #include "utils/materials.slang"
+#include "utils/pom.slang"
 
 struct PushConstants {
     float4x4 object_to_world;
@@ -47,7 +48,7 @@ VertexOutput vert_main(uint index: SV_VertexID, uniform PushConstants pc) {
 }
 
 [shader("fragment")]
-float4 frag_main(VertexOutput in_vert, uniform PushConstants pc) : SV_Target {
+float4 frag_main(VertexOutput in_vert, uniform PushConstants pc, out float d : SV_Depth) : SV_Target {
     let uniforms = load_per_frame_uniforms();
 
     // I eventually need to understand why this works but I don't...
@@ -62,21 +63,24 @@ float4 frag_main(VertexOutput in_vert, uniform PushConstants pc) : SV_Target {
     float3 tangent = normalize(duv2.y * dp1 - duv1.y * dp2);
     float3 bitangent = normalize(-duv2.x * dp1 + duv1.x * dp2);
     float3x3 tbn = float3x3(tangent, bitangent, normal);
-            
+    float3x3 invtbn = transpose(tbn);
     float3 world = in_vert.world_pos;
-    float3 view = -normalize(in_vert.world_pos - uniforms.position.xyz);  
+    float3 view = -normalize(in_vert.world_pos - uniforms.position.xyz);
 
     if ((uniforms.toggles_bitmask & 1) == 1) {
         normal = normalize(in_vert.world_normal);
     }
-
     // sample material
-    Material material = Material.load(pc.material_index);
-    Layer sampled_layer = material.sample_layer_uv_tangent_space_normals(in_vert.uv);
+    Material material = Material.load(4);
+    
+    float2 uvs = in_vert.uv * 10;
+    pom(world, uvs, view, invtbn, normal, material);
+    
+    Layer sampled_layer = material.sample_layer_uv_tangent_space_normals(uvs);
 
     // calculate world space normal perturbed by sampled tangent normal map
     if ((uniforms.toggles_bitmask & 2) == 2) {
-        normal = normalize(mul(sampled_layer.normal, tbn)); 
+        normal = normalize(mul(sampled_layer.normal, tbn));
     }
 
     // construct PBR data
@@ -89,4 +93,5 @@ float4 frag_main(VertexOutput in_vert, uniform PushConstants pc) : SV_Target {
     // return float4(lighting3<1>(pbr_surface_data, camera_data, sun_data), 1);
     float3 rendered = lighting2(pbr_surface_data, camera_data, sun_data);
     return float4(rendered, 1);
+    // return float4(step(sampled_layer.arm.x, 0.2));
 }
