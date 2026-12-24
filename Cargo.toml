@@ -8,7 +8,6 @@ edition = "2024"
 [dependencies]
 winit = "0.30.13"
 bytemuck = { version = "1.25.0", features = ["derive", "extern_crate_alloc"] }
-ash = "0.38.0"
 vek = { version = "0.17.1", features = ["bytemuck", "serde"]}
 raw-window-handle = "0.6.2"
 lye = "0.1.0"
