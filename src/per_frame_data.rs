@@ -11,7 +11,7 @@ pub struct PerFrameData {
     pub cmd: vk::CommandBuffer,    
     pub query_pool: vk::QueryPool,
     pub pipeline_statistics_query_pool: vk::QueryPool,
-    pub scratch_buffer: buffer::ScratchBuffer,
+    pub scratch_buffer: Option<buffer::ScratchBuffer>,
     pub present_complete_semaphore: Option<vk::Semaphore>,
 
     /*
@@ -71,7 +71,7 @@ impl PerFrameData {
             main_descriptor_set,
             query_pool,
             pipeline_statistics_query_pool,
-            scratch_buffer: buffer::ScratchBuffer::new(device, allocator, debug_marker),
+            scratch_buffer: Some(buffer::ScratchBuffer::new(device, allocator, debug_marker)),
         }
     }
     
@@ -90,7 +90,7 @@ impl PerFrameData {
         device.destroy_query_pool(self.pipeline_statistics_query_pool, None);
         log::info!("destroyed query pools frame data");
 
-        self.scratch_buffer.destroy(device, allocator);
+        self.scratch_buffer.unwrap().destroy(device, allocator);
     }
 }
 

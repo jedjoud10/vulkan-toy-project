@@ -84,61 +84,11 @@ macro_rules! dbgtext_writeln {
     };
 }
 
-/*
 pub struct InternalApp {
-    // entry, physical device, logical device
-    entry: ash::Entry,
-    device: ash::Device,
-    instance: ash::Instance,
-    physical_device: vk::PhysicalDevice,
-    
-    // debug stuff
-    debug: Option<(
-        ash::ext::debug_utils::Instance,
-        vk::DebugUtilsMessengerEXT
-    )>,
-    debug_marker: Option<ash::ext::debug_utils::Device>,
-    
-    // surface & swapchain
-    surface_loader: ash::khr::surface::Instance,
-    surface_khr: vk::SurfaceKHR,
-    swapchain_format: vk::Format,
-    swapchain_loader: ash::khr::swapchain::Device,
-    swapchain: vk::SwapchainKHR,
-    swapchain_images: Vec<vk::Image>,
-    swapchain_image_views: Vec<vk::ImageView>,
-    
-    // queue
-    queue: vk::Queue,
-    queue_family_index: u32,
-    
-    // cmd buffs
-    pool: vk::CommandPool,
-    
-    // pipelines
-    graphics_pipelines: GraphicsPipelines,
-    compute_pipelines: ComputePipelines,
-    recompiler: pipeline::DedicatedPipelineRecompiler,
+    context: crate::context::GraphicsContext,
 
-    // extra devices
-    mesh_shader_device: ash::ext::mesh_shader::Device,
-    extended_dynamic_state3_device: ash::ext::extended_dynamic_state3::Device,
-    acceleration_structure_device: ash::khr::acceleration_structure::Device,
-    host_image_copy_device: ash::ext::host_image_copy::Device,
-    // TODO: when using ash rewrite; use KHR_copy_memory_indirect since it was promoted from NV_copy_memory_indirect
-
-    // descriptors & frames in flight
-    main_descriptor_set_layout: vk::DescriptorSetLayout,
-    main_pipeline_layout: vk::PipelineLayout,
-    frames_in_flight: Vec<PerFrameData>,
-    render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
-    descriptor_pool: vk::DescriptorPool,
     render_targets_data: RenderTargetsData,
-            
-    // important too
-    allocator: Mutex<gpu_allocator::vulkan::Allocator>,
     
-
     materials: Vec<Material>,
     materials_buffer: buffer::Buffer,
     tlas: ray_tracing::TopLevelAccelerationStructure,
@@ -149,9 +99,7 @@ pub struct InternalApp {
 
     counters_of_various_types: buffer::Buffer,
 
-    timestamp_period: f32,
     skybox: skybox::Skybox,
-    samplers: samplers::Samplers,
     uniform_buffer: buffer::Buffer,
 
     // debug settings
@@ -163,21 +111,21 @@ pub struct InternalApp {
 
     // other CPU stuff
     pub was_resized: bool,
-    pub window: Window,
+    pub window: Arc<Window>,
     pub input: Input,    
     last_frame_cpu_cmd_record_duration: Duration,
     movement: Movement,
     frame_count: u64,
     sun: vek::Vec3<f32>,
     args: crate::Args,
-    stats: QueryPoolStatistics,
 }
+
 
 impl InternalApp {
     pub unsafe fn new(event_loop: &ActiveEventLoop, args: crate::Args) -> Self {
-        let window = event_loop
+        let window = Arc::new(event_loop
             .create_window(Window::default_attributes())
-            .unwrap();
+            .unwrap());
 
         if args.fullscreen {
             window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
@@ -185,98 +133,6 @@ impl InternalApp {
 
         window.set_cursor_visible(false);
         let raw_display_handle = window.display_handle().unwrap().as_raw();
-
-        let entry = ash::Entry::load().unwrap();
-
-        #[cfg(debug_assertions)]
-        let running_cfg_debug_assertions = true;
-
-        #[cfg(not(debug_assertions))]
-        let running_cfg_debug_assertions = false;
-
-        let debug_stuff = args.validate || running_cfg_debug_assertions;
-        let instance = instance::create_instance(&entry, raw_display_handle, debug_stuff);
-        log::info!("created instance");
-        let debug_messenger = debug::create_debug_messenger(&entry, &instance, debug_stuff).inspect(|_x| {
-            log::info!("created debug utils messenger");
-        });
-
-        let (surface_loader, surface_khr) = others::create_surface(&instance, &entry, &window);
-        log::info!("created surface");
-
-        let mut physical_device_candidates = instance
-            .enumerate_physical_devices()
-            .unwrap()
-            .into_iter()
-            .filter_map(|physical_device| {
-                physical_device::get_physical_device_score(
-                    physical_device,
-                    &instance,
-                    &surface_loader,
-                    surface_khr,
-                )
-            })
-            .collect::<Vec<PhysicalDeviceAndScore>>();
-        physical_device_candidates.sort_by_key(|tmp| tmp.score);
-
-        if physical_device_candidates.is_empty() {
-            log::error!("no physical device was chosen!");
-            panic!();
-        }
-        
-        let PhysicalDeviceAndScore {
-            physical_device,
-            intermediates,
-            ..
-        } = physical_device_candidates.pop().unwrap();
-
-        let mut physical_device_properties = vk::PhysicalDeviceProperties2::default();
-        instance.get_physical_device_properties2(physical_device, &mut physical_device_properties);
-        let physical_device_name = physical_device_properties.properties.device_name_as_c_str().unwrap().to_str().unwrap();
-
-        log::info!("selected physical device \"{}\"", physical_device_name);
-
-        let (device, queue_family_index, queue) = device::create_device_and_queue(
-            &instance,
-            physical_device,
-            &surface_loader,
-            surface_khr,
-            intermediates
-        );
-        log::info!("created device and fetched main queue");
-
-        let mesh_shader_device = ash::ext::mesh_shader::Device::new(&instance, &device);
-        let extended_dynamic_state3_device = ash::ext::extended_dynamic_state3::Device::new(&instance, &device);
-        let acceleration_structure_device = ash::khr::acceleration_structure::Device::new(&instance, &device);
-        let host_image_copy_device = ash::ext::host_image_copy::Device::new(&instance, &device);
-
-        let debug_marker = debug_messenger.is_some().then(|| {
-            let device = debug::create_debug_marker(&instance, &device);
-            log::info!("created debug marker object");
-            device
-        });
-
-        let mut allocator =
-            gpu_allocator::vulkan::Allocator::new(&gpu_allocator::vulkan::AllocatorCreateDesc {
-                instance: instance.clone(),
-                device: device.clone(),
-                physical_device,
-                debug_settings: gpu_allocator::AllocatorDebugSettings {
-                    log_leaks_on_shutdown: args.log_alloc_leaks,
-                    log_frees: false,
-                    ..Default::default()
-                },
-                buffer_device_address: true,
-                allocation_sizes: gpu_allocator::AllocationSizes::default(),
-            })
-            .unwrap();
-        log::info!("created gpu allocator");
-
-        let pool_create_info = vk::CommandPoolCreateInfo::default()
-            .queue_family_index(queue_family_index)
-            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-        let pool = device.create_command_pool(&pool_create_info, None).unwrap();
-        log::info!("created cmd pool");
 
         let mut extent = vk::Extent2D {
             width: 800,
@@ -290,106 +146,55 @@ impl InternalApp {
             }
         }
 
-        let (swapchain_loader, swapchain, swapchain_images, swapchain_image_views, swapchain_format) = swapchain::create_swapchain(
-            &instance,
-            &surface_loader,
-            surface_khr,
-            physical_device,
-            &device,
-            extent,
-            &debug_marker,
-            None,
-        );
-        log::info!("created swapchain with {} images", swapchain_images.len());
-
-        let (descriptor_pool, main_descriptor_set_layout) = others::create_descriptor_pool_and_bindless_descriptor_set(&device, &debug_marker);
-
-        let main_pipeline_layout = pipeline::create_bindless_pipeline_layout(&device, &debug_marker, main_descriptor_set_layout);
-        log::info!("created bindless pipeline layout");
-
-        let recompilation_context = pipeline::PipelineCompilationContext {
-            device: device.clone(),
-            debug_marker: debug_marker.clone(),
-            main_pipeline_layout: main_pipeline_layout.clone(),
-        };
-
         let settings = create_pipeline_create_settings(&args);
-        let mut recompiler = pipeline::spool_up_dedicated_compilation_thread(settings, recompilation_context);
-        recompiler.request();
 
-        let samplers = samplers::Samplers::create_samplers(&device);
-        log::info!("created samplers");        
+        let ctx = crate::context::GraphicsContext::new(Some(crate::context::SurfaceSettings {
+            raw_display_handle,
+            window: window.clone()
+        }));
 
-        let allocator = Mutex::new(allocator);
-        let mut ctx = GraphicsContext {
-            device: &device,
-            pool,
-            queue,
-            queue_family_index,
-            mesh_shader_device: &mesh_shader_device,
-            extended_dynamic_state3_device: &extended_dynamic_state3_device,
-            acceleration_structure_device: &acceleration_structure_device,
-            host_image_copy_device: &host_image_copy_device,
-            allocator: &allocator,
-            debug_marker: &debug_marker,
-            main_descriptor_set_layout,
-            main_pipeline_layout,
-            descriptor_pool,
-        };
-
-        let skybox = skybox::create_skybox(&mut ctx);
+        let skybox = skybox::create_skybox(&ctx);
         log::info!("created skybox");
 
-        let frames_in_flight = (0..(args.frames_in_flight)).into_iter().map(|_| {
-            PerFrameData::create_per_frame_data(&mut ctx)
-        }).collect::<Vec<PerFrameData>>();
-        log::info!("created {} frames in flight structures", args.frames_in_flight);
-
         let mut render_targets_data = RenderTargetsData::create_constant_descriptor_sets();
-        render_targets_data.recreate_rt_images_and_image_views_and_update_descriptor_sets(&mut ctx, extent, args.downscale_factor);
+        render_targets_data.recreate_rt_images_and_image_views_and_update_descriptor_sets(&ctx, extent, args.downscale_factor);
         log::info!("created constant descriptor sets");
 
-        let timestamp_period = physical_device_properties.properties.limits.timestamp_period;
-
-        let terrain = terrain::Terrain::create(&mut ctx);
+        let terrain = terrain::Terrain::create(&ctx);
         
-        let cmd = others::begin_recording(&mut ctx);
-        let mut writer = buffer::begin_buffer_writer(&mut ctx);
+        let cmd = others::begin_recording(&ctx);
+        let mut writer = buffer::begin_buffer_writer(&ctx);
 
         let models = vec![
-            model::Model::new(vek::Vec3::new(0f32, 20f32, 0f32), "sphere.obj", &mut ctx, 0, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(10f32, 20f32, 0f32), "not_so_sphere.obj", &mut ctx, 1, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(-10f32, 20f32, 0f32), "modular_industrial_pipes_01_1k.obj", &mut ctx, 2, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(-30f32, 20f32, 0f32), "namaqualand_boulder_02_1k.obj", &mut ctx, 0, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(-40f32, 20f32, 0f32), "ingot_mesh.obj", &mut ctx, 1, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(-50f32, 20f32, 0f32), "dust_mesh_a.obj", &mut ctx, 2, cmd, &mut writer),     
-            model::Model::new(vek::Vec3::new(0f32, 18f32, 0f32), "rough_plane.obj", &mut ctx, 0, cmd, &mut writer),         
-            model::Model::new(vek::Vec3::new(0f32, 30f32, 0f32), "space_thing.obj", &mut ctx, 0, cmd, &mut writer),     
-            model::Model::new(vek::Vec3::new(0f32, 40f32, 0f32), "rock1.obj", &mut ctx, 0, cmd, &mut writer),     
-            model::Model::new(vek::Vec3::new(0f32, 50f32, 0f32), "rock2.obj", &mut ctx, 0, cmd, &mut writer),     
+            model::Model::new(vek::Vec3::new(0f32, 20f32, 0f32), "sphere.obj", &ctx, 0, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(10f32, 20f32, 0f32), "not_so_sphere.obj", &ctx, 1, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(-10f32, 20f32, 0f32), "modular_industrial_pipes_01_1k.obj", &ctx, 2, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(-30f32, 20f32, 0f32), "namaqualand_boulder_02_1k.obj", &ctx, 0, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(-40f32, 20f32, 0f32), "ingot_mesh.obj", &ctx, 1, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(-50f32, 20f32, 0f32), "dust_mesh_a.obj", &ctx, 2, cmd, &mut writer),     
+            model::Model::new(vek::Vec3::new(0f32, 18f32, 0f32), "rough_plane.obj", &ctx, 0, cmd, &mut writer),         
+            model::Model::new(vek::Vec3::new(0f32, 30f32, 0f32), "space_thing.obj", &ctx, 0, cmd, &mut writer),     
+            model::Model::new(vek::Vec3::new(0f32, 40f32, 0f32), "rock1.obj", &ctx, 0, cmd, &mut writer),     
+            model::Model::new(vek::Vec3::new(0f32, 50f32, 0f32), "rock2.obj", &ctx, 0, cmd, &mut writer),     
             
         ];
 
-        others::end_recording_and_submit(&mut ctx, cmd);
-        buffer::end_buffer_writer(&mut ctx, writer);
+        others::end_recording_and_submit(&ctx, cmd);
+        buffer::end_buffer_writer(&ctx, writer);
 
-        let tlas = ray_tracing::pre_create_tlas(&mut ctx);
+        let tlas = ray_tracing::pre_create_tlas(&ctx);
 
         // let tesselation_buffer = tesselation::precompute_tesselation_buffer(&mut ctx);
 
-        let render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]> = (0..swapchain::SWAPCHAIN_IMAGES).into_iter().map(|_| {
-            device.create_semaphore(&Default::default(), None).unwrap()
-        }).collect::<SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>>();
-
         let uniform_buffer = buffer::create_buffer_gpu_with_flags_super(
-            &mut ctx,
+            &ctx,
             size_of::<pipeline::PerFrameUniformData>(),
             "per frame uniform buffer",
             vk::BufferUsageFlags::UNIFORM_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST
         );
 
         // let scene = scene::Scene::new(&mut ctx);
-        let counters_of_various_types = buffer::create_buffer_gpu_default_flags(&mut ctx, size_of::<u32>() * 100, "counters");
+        let counters_of_various_types = buffer::create_buffer_gpu_default_flags(&ctx, size_of::<u32>() * 100, "counters");
 
 
         // this call can fail on x11
@@ -408,14 +213,8 @@ impl InternalApp {
         materials.par_extend(material_names.into_par_iter().map(|name| Material::new(&ctx, name)));
         materials.par_extend(zipped_material_names.into_par_iter().map(|name| Material::new_packed_zip(&ctx, name)));
 
-        let materials_buffer = buffer::create_buffer_gpu_with_flags_super(&mut ctx, materials.len() * size_of::<GpuMaterialInfo>(), "gpu materials buffer", vk::BufferUsageFlags::TRANSFER_DST);
-        let debug_text = debug_text::DebugText::new(&mut ctx);
-
-
-        // force to wait for pipeline compilation to finish
-        let mut graphics_pipelines: HashMap<&str, pipeline::GenericGraphicsPipeline> = Default::default();
-        let mut compute_pipelines: HashMap<&str, pipeline::GenericComputePipeline> = Default::default();
-        recompiler.wait(&mut graphics_pipelines, &mut compute_pipelines);
+        let materials_buffer = buffer::create_buffer_gpu_with_flags_super(&ctx, materials.len() * size_of::<GpuMaterialInfo>(), "gpu materials buffer", vk::BufferUsageFlags::TRANSFER_DST);
+        let debug_text = debug_text::DebugText::new(&ctx);
 
         Self {
             tlas,
@@ -432,123 +231,41 @@ impl InternalApp {
             input: Default::default(),
             movement: Movement::new(),
             window,
-            instance,
-            entry,
-            device,
-            physical_device,
-            surface_loader,
-            surface_khr,
-            debug: debug_messenger,
-            debug_marker,
-            swapchain_loader,
-            swapchain_format,
-            swapchain,
-            queue_family_index,
-            queue,
-            pool,
             render_targets_data,
-            descriptor_pool,
-            timestamp_period,
-            allocator,
             skybox,
             was_resized: false,
-            frames_in_flight,
             sun: vek::Vec3::new(1f32, 0.3f32,0.5f32).normalized(),
             debug_type: 0,
-            stats: query_pool_statistics::QueryPoolStatistics::new(),
+            // stats: query_pool_statistics::QueryPoolStatistics::new(),
             args,
-            samplers,
-            swapchain_images,
-            swapchain_image_views,
-            main_descriptor_set_layout,
-            main_pipeline_layout,
-            mesh_shader_device,
-            extended_dynamic_state3_device,
-            graphics_pipelines,
-            compute_pipelines,
             wireframe: false,
             toggles_bitmask: 1u32 | 2u32,
             debug_text,
-            render_finished_semaphores,
             uniform_buffer,
-            acceleration_structure_device,
-            host_image_copy_device,
             terrain,
             models,
-            recompiler,
+            context: ctx,
         }
     }
 
     pub unsafe fn recreate_swapchain(&mut self) {
         log::warn!("recreating swapchain");
         self.was_resized = false;
-        self.device.device_wait_idle().unwrap();
+        self.context.device.device_wait_idle().unwrap();
 
         let width = self.window.inner_size().width;
         let height = self.window.inner_size().height;
-        
         let extent = vk::Extent2D { width, height };
+        
+        self.context.try_recreate_swapchain();
 
-        // recreate swapchain (pass in old swapchain as well) 
-        let (swapchain_loader, swapchain, swapchain_images, swapchain_image_views, swapchain_format) = swapchain::create_swapchain(
-            &self.instance,
-            &self.surface_loader,
-            self.surface_khr,
-            self.physical_device,
-            &self.device,
-            extent,
-            &self.debug_marker,
-            Some(self.swapchain)
-        );
-
-        // destroy old swapchain and image views...
-        self.swapchain_loader
-            .destroy_swapchain(self.swapchain, None);
-        for swapchain_image_view in self.swapchain_image_views.iter() {
-            self.device.destroy_image_view(*swapchain_image_view, None);
-        }
-
-        self.swapchain_loader = swapchain_loader;
-        self.swapchain_format = swapchain_format;
-        self.swapchain_images = swapchain_images;
-        self.swapchain_image_views = swapchain_image_views;
-        self.swapchain = swapchain;
-
-        let mut tmp = self.allocator.lock().unwrap();
-        self.render_targets_data.destroy_rt_images_and_image_views(&self.device, &mut tmp);
+        let mut tmp = self.context.allocator.lock().unwrap();
+        self.render_targets_data.destroy_rt_images_and_image_views(&self.context.device, &mut tmp);
         drop(tmp);
 
-        let mut ctx: GraphicsContext<'_> = GraphicsContext {
-            device: &self.device,
-            pool: self.pool,
-            queue: self.queue,
-            queue_family_index: self.queue_family_index,
-            mesh_shader_device: &self.mesh_shader_device,
-            extended_dynamic_state3_device: &self.extended_dynamic_state3_device,
-            acceleration_structure_device: &self.acceleration_structure_device,
-            host_image_copy_device: &self.host_image_copy_device,
-            allocator: &self.allocator,
-            debug_marker: &self.debug_marker,
-            main_descriptor_set_layout: self.main_descriptor_set_layout,
-            descriptor_pool: self.descriptor_pool,
-            main_pipeline_layout: self.main_pipeline_layout,
-        };
-
-        self.render_targets_data.recreate_rt_images_and_image_views_and_update_descriptor_sets(&mut ctx, extent, self.args.downscale_factor);
-
-
-        for frame in self.frames_in_flight.iter_mut() {
-            self.device.destroy_semaphore(frame.present_complete_semaphore, None);
-            frame.present_complete_semaphore = self.device.create_semaphore(&Default::default(), None).unwrap();
-        }
-
-        for render_finished_semaphore in self.render_finished_semaphores.iter_mut() {
-            self.device.destroy_semaphore(*render_finished_semaphore, None);
-            *render_finished_semaphore = self.device.create_semaphore(&Default::default(), None).unwrap();
-        }
-
-
-        self.device.device_wait_idle().unwrap();
+        let ctx = &self.context;
+        self.render_targets_data.recreate_rt_images_and_image_views_and_update_descriptor_sets(&ctx, extent, self.args.downscale_factor);
+        self.context.device.device_wait_idle().unwrap();
     }
 
     pub unsafe fn pre_render(&mut self, delta: f32) -> ControlFlow<()> {
@@ -594,7 +311,7 @@ impl InternalApp {
         }
 
         if self.input.get_button(Button::Keyboard(KeyCode::KeyR)).pressed() {
-            self.recompiler.request();
+            self.context.recompiler.request();
         }
 
         if self.input.get_button(Button::Keyboard(KeyCode::KeyK)).pressed() {
@@ -617,62 +334,77 @@ impl InternalApp {
     }
 
     pub unsafe fn render(&mut self, delta: f32, elapsed: f32) {
-        let frame_in_flight_index = self.frame_count % (self.frames_in_flight.len() as u64);
-        let render_targets = &self.render_targets_data;
-        let &mut PerFrameData {
-            present_complete_semaphore,
-            end_fence,
+        let acquire = self.context.acquire(&mut self.frame_count, &mut self.was_resized);
+    
+        let data = if let Some(acquire) = acquire{
+            acquire
+        } else {
+            self.recreate_swapchain();
+            return;
+        };
+
+        let crate::context::SwapchainAcquireInfo {
             cmd,
             main_descriptor_set,
-            query_pool,
-            pipeline_statistics_query_pool,
-            ref mut scratch_buffer,
-            ref mut readback_buffer,
-            ref mut chunk_generation,
-        } = &mut self.frames_in_flight[frame_in_flight_index as usize];
-
-
-        let present_complete_semaphores = [present_complete_semaphore];
-
-        let pre_wait_for_fence = Instant::now();
-        if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
-            log::error!("wait on fence err: {:?}", err);
-        } else {
-            // self.stats.import_data(self.frame_count, &self.device, query_pool, self.timestamp_period);
-        }
-
-        self.recompiler.try_wait(&self.device, &mut self.graphics_pipelines, &mut self.compute_pipelines);
-
-        let post_wait_for_fence = Instant::now();
-
-        let pre_acquire_swapchain = Instant::now();
-        let (acquired_swapchain_image_index, suboptimal) = self
-            .swapchain_loader
-            .acquire_next_image(
-                self.swapchain,
-                u64::MAX,
-                present_complete_semaphore,
-                vk::Fence::null(),
-            )
-            .unwrap();
-        let post_acquire_swapchain = Instant::now();
-
-        let swapchain_image = self.swapchain_images[acquired_swapchain_image_index as usize]; // then compose onto this...
-        let swapchain_image_view = self.swapchain_image_views[acquired_swapchain_image_index as usize];
-
+            mut scratch_buffer,
+            present_complete_semaphore,
+            swapchain_image,
+            swapchain_image_view,
+            render_finished_semaphore,
+            end_fence,
+            acquired_swapchain_image_index,
+            frame_in_flight_index,
+            ..
+        } = data;
         
-        if suboptimal || self.was_resized {
-            log::debug!("suboptimal: {suboptimal}");
-            log::debug!("was resized: {}", self.was_resized);
-            
-            self.recreate_swapchain();
-            self.was_resized = false;
-            return;
-        }
+        let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        self.context.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+        self.context.device
+            .begin_command_buffer(cmd, &cmd_buffer_begin_info)
+            .unwrap();
+        
+        let subresource_range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .level_count(1)
+            .layer_count(1);
 
-        self.device.reset_fences(&[end_fence]).unwrap();
-        let render_finished_semaphore = [self.render_finished_semaphores[acquired_swapchain_image_index as usize]];
+        let blit_dst_to_present_layout_transition = vk::ImageMemoryBarrier2::default()
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+            .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)
+            .dst_access_mask(vk::AccessFlags2::NONE)
+            .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+            .dst_stage_mask(vk::PipelineStageFlags2::NONE)
+            .src_queue_family_index(self.context.queue_family_index)
+            .dst_queue_family_index(self.context.queue_family_index)
+            .image(swapchain_image)
+            .subresource_range(subresource_range);
 
+        let image_memory_barriers = [blit_dst_to_present_layout_transition];
+        let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
+        self.context.device.cmd_pipeline_barrier2(cmd, &dep);
+        
+        // self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::ENTIRE_FRAME_QUERY_FINISH);
+        self.context.device.end_command_buffer(cmd).unwrap();
+        // let now = Instant::now();
+        // self.last_frame_cpu_cmd_record_duration = now - cpu_cmd_record_start;
+
+
+        self.context.present(crate::context::SwapchainPresentInfo {
+            cmd,
+            scratch_buffer,
+            present_complete_semaphore,
+            render_finished_semaphore,
+            end_fence,
+            acquired_swapchain_image_index,
+            frame_in_flight_index,
+        }, &mut self.frame_count);
+    }
+
+
+    /*
+    pub unsafe fn render(&mut self, delta: f32, elapsed: f32) {
         let mut storage_images_allocator = per_frame_data::PerFrameAllocator::new();
         storage_images_allocator.push(swapchain_image_view);
         storage_images_allocator.push(render_targets.rendered_image_view);
@@ -1924,114 +1656,51 @@ impl InternalApp {
             self.recreate_swapchain();
         }
     }
+    */
 
     pub unsafe fn destroy(mut self) {
-        self.device.device_wait_idle().unwrap();
-
-        let mut allocator = self.allocator.lock().unwrap();
+        self.context.device.device_wait_idle().unwrap();
+        let mut allocator = self.context.allocator.lock().unwrap();
+        
 
         // self.scene.destroy(&self.device, &self.acceleration_structure_device, &mut self.allocator);
-        self.terrain.destroy(&self.acceleration_structure_device, &self.device, &mut allocator);
+        self.terrain.destroy(&self.context.acceleration_structure_device, &self.context.device, &mut allocator);
         log::info!("destroyed scene");
 
-        self.materials_buffer.destroy(&self.device, &mut allocator);
+        self.materials_buffer.destroy(&self.context.device, &mut allocator);
         for material in self.materials {
-            material.destroy(&self.device, &mut allocator);
+            material.destroy(&self.context.device, &mut allocator);
         }
         
         for model in self.models {
-            model.destroy(&self.acceleration_structure_device, &self.device, &mut allocator);
+            model.destroy(&self.context.acceleration_structure_device, &self.context.device, &mut allocator);
         }
-        
-        
-        for (_, graphic_pipeline) in self.graphics_pipelines {
-            graphic_pipeline.destroy(&self.device);
-        }
-        log::info!("destroyed graphic pipelines");
-
-        for (_, compute_pipeline) in self.compute_pipelines {
-            compute_pipeline.destroy(&self.device);
-        }
-        log::info!("destroyed compute pipelines");
-                
-        self.skybox.destroy(&self.device, &mut allocator);
+               
+        self.skybox.destroy(&self.context.device, &mut allocator);
         log::info!("destroyed skybox");
 
-        self.uniform_buffer.destroy(&self.device, &mut allocator);
+        self.uniform_buffer.destroy(&self.context.device, &mut allocator);
         log::info!("destroyed per frame uniform buffer");    
         
-        self.debug_text.destroy(&self.device, &mut allocator);
+        self.debug_text.destroy(&self.context.device, &mut allocator);
         log::info!("destroyed debug text buffer");
 
-        
-        self.counters_of_various_types.destroy(&self.device, &mut allocator);
+        self.counters_of_various_types.destroy(&self.context.device, &mut allocator);
         log::info!("destroyed various counters");
 
-
-        log::info!("waiting for all frame in flight fences...");
-        let fences = self.frames_in_flight.iter().map(|x| x.end_fence).collect::<Vec<_>>();
-        self.device
-            .wait_for_fences(&fences, true, u64::MAX)
-            .unwrap();
-        for frame in self.frames_in_flight.into_iter() {
-            frame.destroy_everything(&self.device, self.pool, &mut allocator);
-        }
-        for sem in self.render_finished_semaphores {
-            self.device.destroy_semaphore(sem, None);
-        }
-
-        self.render_targets_data.destroy_rt_images_and_image_views(&self.device, &mut allocator);
+        self.render_targets_data.destroy_rt_images_and_image_views(&self.context.device, &mut allocator);
         log::info!("destroyed const descriptor sets");
 
-        for swapchain_image_view in self.swapchain_image_views {
-            self.device.destroy_image_view(swapchain_image_view, None);
-        }
-        self.swapchain_loader
-            .destroy_swapchain(self.swapchain, None);
-        log::info!("destroyed swapchain");
-
-        self.tlas.destroy(&self.acceleration_structure_device, &self.device, &mut allocator);
+        self.tlas.destroy(&self.context.acceleration_structure_device, &self.context.device, &mut allocator);
         log::info!("destroyed TLAS");
 
-        self.surface_loader.destroy_surface(self.surface_khr, None);
-        log::info!("destroyed surface");
-
-        self.samplers.destroy_samplers(&self.device);
-        log::info!("destroyed samplers");
-
-        self.device.destroy_command_pool(self.pool, None);
-        log::info!("destroyed cmd pool");
-        
-        self.device.destroy_descriptor_set_layout(self.main_descriptor_set_layout, None);
-        log::info!("destroyed bindless descriptor set layout");
-        
-        self.device.destroy_descriptor_pool(self.descriptor_pool, None);
-        log::info!("destroyed descriptor pool");
-
-        self.device.destroy_pipeline_layout(self.main_pipeline_layout, None);
-        log::info!("destroyed bindless pipeline layout");
 
         drop(allocator);
-        let allocator = self.allocator.into_inner().unwrap();
-        drop(allocator);
-
-        self.device.destroy_device(None);
-        log::info!("destroyed device");
-
-        if let Some((inst, debug_messenger)) = self.debug {
-            inst.destroy_debug_utils_messenger(debug_messenger, None);
-            log::info!("destroyed debug utils messenger");
-        }
-
-        self.instance.destroy_instance(None);
-        log::info!("destroyed instance");
-
-        drop(self.entry); // DO NOT REMOVE ENTRY FROM STRUCT. NEEDED!!!
-        log::info!("everything is done!");
+        
+        self.context.destroy();
     }
 }
 
-*/
 
 fn create_pipeline_create_settings(args: &crate::Args) -> Vec<pipeline::PipelineCreateSettings> {
     let spec_constants_bitflags = if args.readback_performance_queries { 1u32 } else { 0 };

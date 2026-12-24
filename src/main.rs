@@ -75,7 +75,7 @@ struct Args {
     log_alloc_leaks: bool
 }
 
-/*
+use crate::renderer::InternalApp;
 struct App {
     internal: Option<InternalApp>,
     args: Option<Args>,
@@ -136,7 +136,6 @@ impl ApplicationHandler for App {
         input::device_event(&mut inner.input, &event);
     }
 }
-*/
 
 pub fn main() {
     let args = Args::parse();
@@ -176,7 +175,6 @@ pub fn main() {
 
     let event_loop = reference.build().unwrap();
 
-    /*  
     let mut app = App {
         start: Instant::now(),
         last: Instant::now(),
@@ -184,5 +182,4 @@ pub fn main() {
         args: Some(args),
     };
     event_loop.run_app(&mut app).unwrap();
-    */
 }

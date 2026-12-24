@@ -60,12 +60,11 @@ use crate::others;
 use crate::per_frame_data::PerFrameData;
 use crate::render_targets_data::RenderTargetsData;
 
-pub struct GraphicsContextToken(pub(crate) ());
 pub type GraphicsContext = InnerGraphicsContext;
-
 pub static GLOBAL_GRAPHICS_CONTEXT: OnceLock<InnerGraphicsContext> = OnceLock::new();
 
 pub struct SurfaceSwapchainContext {
+    window: Arc<Window>,
     surface_loader: ash::khr::surface::Instance,
     surface_khr: vk::SurfaceKHR,
     swapchain_format: vk::Format,
@@ -74,6 +73,29 @@ pub struct SurfaceSwapchainContext {
     swapchain_images: Vec<vk::Image>,
     swapchain_image_views: Vec<vk::ImageView>,
     render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
+}
+
+pub struct SwapchainAcquireInfo {
+    pub cmd: vk::CommandBuffer,
+    pub main_descriptor_set: vk::DescriptorSet,
+    pub scratch_buffer: buffer::ScratchBuffer,
+    pub present_complete_semaphore: vk::Semaphore,
+    pub swapchain_image: vk::Image,
+    pub swapchain_image_view: vk::ImageView,
+    pub render_finished_semaphore: vk::Semaphore,
+    pub end_fence: vk::Fence,
+    pub acquired_swapchain_image_index: usize,
+    pub frame_in_flight_index: usize,
+}
+
+pub struct SwapchainPresentInfo {
+    pub cmd: vk::CommandBuffer,
+    pub scratch_buffer: buffer::ScratchBuffer,
+    pub present_complete_semaphore: vk::Semaphore,
+    pub render_finished_semaphore: vk::Semaphore,
+    pub end_fence: vk::Fence,
+    pub acquired_swapchain_image_index: usize,
+    pub frame_in_flight_index: usize,
 }
 
 // SAFETY: the end-user MUST make sure that all resources are dropped before the graphics context is dropped, otherwise resources will be leaked
@@ -118,9 +140,9 @@ pub struct InnerGraphicsContext {
     pub timestamp_period: f32,    
 }
 
-pub struct SurfaceSettings<'a> {
+pub struct SurfaceSettings {
     pub raw_display_handle: raw_window_handle::RawDisplayHandle,
-    pub window: &'a Window
+    pub window: Arc<Window>
 }
 
 impl InnerGraphicsContext {
@@ -143,9 +165,9 @@ impl InnerGraphicsContext {
         });
 
 
-        let surface_data = surface_settings.map(|surface_settings| {
+        let surface_data = surface_settings.as_ref().map(|surface_settings| {
             log::info!("created surface");
-            others::create_surface(&instance, &entry, surface_settings.window)
+            others::create_surface(&instance, &entry, &surface_settings.window)
         });
 
         let mut physical_device_candidates = instance
@@ -286,6 +308,8 @@ impl InnerGraphicsContext {
                 height: 600,
             };
 
+            // let (swapchain_loader, format) = swapchain::create_swapchain_device_find_format(&instance, &surface_loader, surface_khr, physical_device, &device);
+
             let (swapchain_loader, swapchain, swapchain_images, swapchain_image_views, swapchain_format) = swapchain::create_swapchain(
                 &instance,
                 &surface_loader,
@@ -303,6 +327,7 @@ impl InnerGraphicsContext {
             }).collect::<SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>>();
             
             SurfaceSwapchainContext {
+                window: surface_settings.as_ref().unwrap().window.clone(),
                 render_finished_semaphores,
                 surface_loader,
                 surface_khr,
@@ -369,11 +394,8 @@ impl InnerGraphicsContext {
         }
 
         drop(allocator);
-        /*
-        for sem in self.render_finished_semaphores {
-            self.device.destroy_semaphore(sem, None);
-        }
-        */
+        
+        
 
         if let Some(SurfaceSwapchainContext {
             surface_loader,
@@ -383,8 +405,13 @@ impl InnerGraphicsContext {
             swapchain,
             swapchain_images,
             swapchain_image_views,
-            render_finished_semaphores
+            render_finished_semaphores,
+            ..
         }) = self.surface_swapchain {
+            for sem in render_finished_semaphores {
+                self.device.destroy_semaphore(sem, None);
+            }
+            log::info!("destroyed render finished semaphores");
 
             for swapchain_image_view in swapchain_image_views {
                 self.device.destroy_image_view(swapchain_image_view, None);
@@ -395,12 +422,6 @@ impl InnerGraphicsContext {
             surface_loader.destroy_surface(surface_khr, None);
             log::info!("destroyed surface");
         }
-
-
-        /*
-        self.tlas.destroy(&self.acceleration_structure_device, &self.device, &mut allocator);
-        log::info!("destroyed TLAS");
-        */
 
         self.samplers.destroy_samplers(&self.device);
         log::info!("destroyed samplers");
@@ -419,7 +440,7 @@ impl InnerGraphicsContext {
 
         let allocator = self.allocator.into_inner().unwrap();
 
-        // check for allocator memory leaks
+        // TODO: check for vulkan object leaks
 
         drop(allocator);
 
@@ -436,6 +457,208 @@ impl InnerGraphicsContext {
 
         drop(self.entry); // DO NOT REMOVE ENTRY FROM STRUCT. NEEDED!!!
         log::info!("everything is done!");
+    }
+
+    pub unsafe fn try_recreate_swapchain(&mut self) {
+        if let Some(swapchain_surface_data) = self.surface_swapchain.as_mut() {
+            let SurfaceSwapchainContext {
+                window,
+                surface_loader,
+                surface_khr,
+                swapchain_format,
+                swapchain_loader,
+                swapchain,
+                swapchain_images,
+                swapchain_image_views,
+                render_finished_semaphores,
+            } = swapchain_surface_data;
+
+            let window = window.clone();
+            
+            log::warn!("recreating swapchain");
+            // self.was_resized = false;
+            self.device.device_wait_idle().unwrap();
+
+            let width = window.inner_size().width;
+            let height = window.inner_size().height;
+            
+            let extent = vk::Extent2D { width, height };
+
+            // recreate swapchain (pass in old swapchain as well) 
+            let (new_swapchain_loader, new_swapchain, new_swapchain_images, new_swapchain_image_views, new_swapchain_format) = swapchain::create_swapchain(
+                &self.instance,
+                &surface_loader,
+                *surface_khr,
+                self.physical_device,
+                &self.device,
+                extent,
+                &self.debug_marker,
+                Some(*swapchain)
+            );
+
+            // destroy old swapchain and image views...
+            swapchain_loader.destroy_swapchain(*swapchain, None);
+            for swapchain_image_view in swapchain_image_views.iter() {
+                self.device.destroy_image_view(*swapchain_image_view, None);
+            }
+
+            *swapchain_loader = new_swapchain_loader;
+            *swapchain_format = new_swapchain_format;
+            *swapchain_images = new_swapchain_images;
+            *swapchain_image_views = new_swapchain_image_views;
+            *swapchain = new_swapchain;
+
+            /*
+            let mut tmp = self.allocator.lock().unwrap();
+            self.render_targets_data.destroy_rt_images_and_image_views(&self.device, &mut tmp);
+            drop(tmp);
+            */
+
+            // self.render_targets_data.recreate_rt_images_and_image_views_and_update_descriptor_sets(&mut ctx, extent, self.args.downscale_factor);
+
+
+            for frame in self.frames_in_flight.iter_mut() {
+                if let Some(present_complete_semaphore) = frame.present_complete_semaphore {
+                    self.device.destroy_semaphore(present_complete_semaphore, None);
+                    frame.present_complete_semaphore = Some(self.device.create_semaphore(&Default::default(), None).unwrap());
+                }
+            }
+
+            for render_finished_semaphore in render_finished_semaphores.iter_mut() {
+                self.device.destroy_semaphore(*render_finished_semaphore, None);
+                *render_finished_semaphore = self.device.create_semaphore(&Default::default(), None).unwrap();
+            }
+
+
+            self.device.device_wait_idle().unwrap();
+        }
+    }
+
+    pub unsafe fn acquire(
+        &mut self,
+        frame_count: &mut u64,
+        was_resized: &mut bool,
+        // mut recreate_swapchain_callback: impl FnOnce(),
+        // mut callback: impl FnOnce(),
+    ) -> Option<SwapchainAcquireInfo> {
+        let SurfaceSwapchainContext {
+            window,
+            surface_loader,
+            surface_khr,
+            swapchain_format,
+            swapchain_loader,
+            swapchain,
+            swapchain_images,
+            swapchain_image_views,
+            render_finished_semaphores
+        } = self.surface_swapchain.as_ref().unwrap();
+
+        let frame_in_flight_index = *frame_count % (self.frames_in_flight.len() as u64);
+        let frame_in_flight_index = frame_in_flight_index as usize;
+
+        let PerFrameData {
+            present_complete_semaphore,
+            end_fence,
+            cmd,
+            main_descriptor_set,
+            query_pool,
+            pipeline_statistics_query_pool,
+            ref mut scratch_buffer,
+        } = self.frames_in_flight[frame_in_flight_index as usize];
+
+        let present_complete_semaphore = present_complete_semaphore.unwrap();
+
+        let pre_wait_for_fence = Instant::now();
+        if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
+            log::error!("wait on fence err: {:?}", err);
+        } else {
+            // self.stats.import_data(self.frame_count, &self.device, query_pool, self.timestamp_period);
+        }
+
+        self.recompiler.try_wait(&self.device, &mut self.graphics_pipelines, &mut self.compute_pipelines);
+
+        let post_wait_for_fence = Instant::now();
+
+        let pre_acquire_swapchain = Instant::now();
+        let (acquired_swapchain_image_index, suboptimal) = swapchain_loader
+            .acquire_next_image(
+                *swapchain,
+                u64::MAX,
+                present_complete_semaphore,
+                vk::Fence::null(),
+            )
+            .unwrap();
+        let acquired_swapchain_image_index = acquired_swapchain_image_index as usize;
+        let post_acquire_swapchain = Instant::now();
+
+        let swapchain_image = swapchain_images[acquired_swapchain_image_index]; // then compose onto this...
+        let swapchain_image_view = swapchain_image_views[acquired_swapchain_image_index];
+
+        
+        if suboptimal || *was_resized {
+            log::debug!("suboptimal: {suboptimal}");
+            log::debug!("was resized: {}", was_resized);
+            
+            // recreate_swapchain_callback();
+            *was_resized = false;
+            return None;
+        }
+
+        self.device.reset_fences(&[end_fence]).unwrap();
+        let render_finished_semaphore = render_finished_semaphores[acquired_swapchain_image_index];
+
+        let scratch_buffer = scratch_buffer.take().unwrap();
+        Some(SwapchainAcquireInfo {
+            cmd,
+            main_descriptor_set,
+            scratch_buffer,
+            present_complete_semaphore,
+            swapchain_image,
+            swapchain_image_view,
+            render_finished_semaphore,
+            acquired_swapchain_image_index,
+            frame_in_flight_index,
+            end_fence
+        })
+    }
+
+    // returns true if we should recreate the swapchain immediately
+    pub unsafe fn present(&mut self, info: SwapchainPresentInfo, frame_count: &mut u64) -> bool {
+        let now = Instant::now();
+        // self.last_frame_cpu_cmd_record_duration = now - cpu_cmd_record_start;
+
+        let render_finished_semaphore = [info.render_finished_semaphore];
+        let present_complete_semaphores = [info.present_complete_semaphore];
+
+        let cmds = [info.cmd];
+        let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
+        let submit_info = vk::SubmitInfo::default()
+            .command_buffers(&cmds)
+            .signal_semaphores(&render_finished_semaphore)
+            .wait_dst_stage_mask(&wait_masks)
+            .wait_semaphores(&present_complete_semaphores);
+
+        self.device
+            .queue_submit(self.queue, &[submit_info], info.end_fence)
+            .unwrap();
+
+        let swapchains = [self.surface_swapchain.as_ref().unwrap().swapchain];
+        let indices = [info.acquired_swapchain_image_index as u32];
+        let present_info = vk::PresentInfoKHR::default()
+            .swapchains(&swapchains)
+            .image_indices(&indices)
+            .wait_semaphores(&render_finished_semaphore);
+
+        let suboptimal = self.surface_swapchain.as_ref().unwrap().swapchain_loader
+            .queue_present(self.queue, &present_info)
+            .unwrap();
+
+        self.frames_in_flight[info.frame_in_flight_index].scratch_buffer = Some(info.scratch_buffer);
+
+        // self.device.wait_for_fences(&[end_fence], true, u64::MAX).unwrap();
+        
+        *frame_count += 1;
+        suboptimal
     }
 }
 
@@ -455,6 +678,21 @@ fn create_buffer() {
         let buffer = crate::buffer::create_buffer_gpu_default_flags(&context, 1024, "test");
         context.device.device_wait_idle().unwrap();
         buffer.destroy(&context.device, &mut context.allocator.lock().unwrap());
+
+        context.destroy();
+    }
+}
+
+
+#[test]
+fn create_scratch_buffer() {
+    unsafe {
+        let context = InnerGraphicsContext::new(None);
+
+
+        
+        // let writer = crate::buffer::begin_buffer_writer(&context);
+        // crate::buffer::end_buffer_writer(&context, writer);
 
         context.destroy();
     }

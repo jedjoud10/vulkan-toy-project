@@ -19,19 +19,25 @@ impl Texture {
             allocation: Allocation::default(),
         }
     }
+
+    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+        device.destroy_image_view(self.image_view, None);
+        device.destroy_image(self.image, None);
+        allocator.free(self.allocation).unwrap();
+    }
 }
 
+/*
 impl Drop for Texture {
     fn drop(&mut self) {
         todo!()
 
-        /*
         device.destroy_image_view(self.image_view, None);
         device.destroy_image(self.image, None);
         allocator.free(self.allocation).unwrap();
-        */
     }
 }
+*/
 
 #[derive(Clone, Copy)]
 pub enum FormatType {

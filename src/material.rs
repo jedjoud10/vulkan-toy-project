@@ -224,6 +224,11 @@ impl Material {
             base_index: 0,
         }
     }
+
+    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+        self.tex1.destroy(device, allocator);
+        self.tex2.destroy(device, allocator);
+    }
     
     pub fn add_per_frame_sampled_images(&mut self, sampled_image_infos: &mut per_frame_data::PerFrameAllocator) {
         self.base_index = sampled_image_infos.current() as u32;

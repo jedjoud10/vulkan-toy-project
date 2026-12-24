@@ -433,11 +433,8 @@ pub struct Texture3D {
     pub specific_mip_image_views: Option<Vec<vk::ImageView>>,
 }
 
-impl Drop for Texture3D {
-    fn drop(&mut self) {
-        todo!()
-
-        /*
+impl Texture3D {
+    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
         if let Some(mips) =  self.specific_mip_image_views {
             for mip in mips {
                 device.destroy_image_view(mip, None);
@@ -447,6 +444,23 @@ impl Drop for Texture3D {
         device.destroy_image_view(self.image_view, None);
         device.destroy_image(self.image, None);
         allocator.free(self.allocation).unwrap();
-         */
     }
 }
+
+/*
+impl Drop for Texture3D {
+    fn drop(&mut self) {
+        todo!()
+
+        if let Some(mips) =  self.specific_mip_image_views {
+            for mip in mips {
+                device.destroy_image_view(mip, None);
+            }
+        }
+
+        device.destroy_image_view(self.image_view, None);
+        device.destroy_image(self.image, None);
+        allocator.free(self.allocation).unwrap();
+    }
+}
+*/

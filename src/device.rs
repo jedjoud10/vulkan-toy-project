@@ -126,7 +126,8 @@ pub unsafe fn get_physical_device_features_and_check(instance: &ash::Instance, p
         physical_device_features.features.sparse_binding == 1 &&
         physical_device_features.features.fill_mode_non_solid == 1 &&
         physical_device_features.features.sparse_residency_image3_d == 1 &&
-        physical_device_features.features.pipeline_statistics_query == 1;
+        physical_device_features.features.pipeline_statistics_query == 1 &&
+        physical_device_features.features.sampler_anisotropy == 1;
 
     // we are running on a modern version of vulkan, these should be enabled by default by now...
     assert!(physical_device_base_features_supported);
@@ -168,7 +169,8 @@ pub unsafe fn create_device_and_queue(
         .sparse_binding(true)
         .sparse_residency_image3_d(true)
         .fill_mode_non_solid(true)
-        .pipeline_statistics_query(true);
+        .pipeline_statistics_query(true)
+        .sampler_anisotropy(true);
 
     let device_extension_names = [
         ash::khr::swapchain::NAME,
