@@ -63,11 +63,11 @@ fn convert_string_to_debug_text_bytes(text: &str) -> Vec<u8> {
 
         let header_for_line = DebugTextLineHeader {
             start_byte_offset: total_size_prior + prefix_sum_chars_only, 
-            char_count: line.as_bytes().len() as u32,
+            char_count: line.len() as u32,
         };
         
         bytes.extend_from_slice(bytemuck::bytes_of(&header_for_line));
-        prefix_sum_chars_only += line.as_bytes().len() as u32;
+        prefix_sum_chars_only += line.len() as u32;
     }
 
     for line in text.lines() {

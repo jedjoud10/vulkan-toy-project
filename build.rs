@@ -1,5 +1,5 @@
 use std::{
-    env, fs::{self, DirEntry, File}, io::Write, path::{Path, PathBuf}
+    fs::{self, DirEntry, File}, io::Write, path::{Path, PathBuf}
 };
 
 use shader_slang::*;

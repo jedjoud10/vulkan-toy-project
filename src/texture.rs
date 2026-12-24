@@ -171,12 +171,12 @@ pub unsafe fn create_texture(
                 .layer_count(1)
                 .base_array_layer(0);
 
-            let region = vk::MemoryToImageCopyEXT::default()
+            
+        
+            vk::MemoryToImageCopyEXT::default()
                 .host_pointer(mip_bytes.as_ptr() as *const _)
                 .image_extent(vk::Extent3D::default().height(mip_size).width(mip_size).depth(1))
-                .image_subresource(image_subresource_layers);
-        
-            region
+                .image_subresource(image_subresource_layers)
         }).collect::<Vec<_>>();
 
         let copy_memory_to_image_info = vk::CopyMemoryToImageInfoEXT::default()

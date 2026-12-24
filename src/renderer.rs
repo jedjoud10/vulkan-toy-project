@@ -5,40 +5,25 @@ use bytemuck::Zeroable;
 use bytemuck::bytes_of;
 use bytemuck::cast_slice;
 use bytesize::ByteSize;
-use rand::RngExt;
-use rand::SeedableRng;
 use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelExtend;
 use rayon::iter::ParallelIterator;
-use smallvec::SmallVec;
 use crate::material::GpuMaterialInfo;
 use crate::model;
 use crate::ray_tracing;
 use crate::scene;
 use crate::statistics;
-use crate::texture_3d;
-use crate::query_pool_statistics;
 use crate::debug_text;
 use crate::input::Button;
 use crate::input::Input;
 use crate::material::Material;
 use crate::movement::Movement;
 use crate::per_frame_data;
-use crate::physical_device::PhysicalDeviceAndScore;
-use crate::samplers;
-use crate::query_pool_statistics::QueryPoolStatistics;
-use crate::shader_compiler;
-use crate::utils::index_to_offset;
-use crate::utils::offset_to_index;
 use crate::terrain;
 use winit::event::MouseButton;
 use std::any::TypeId;
-use std::borrow::Cow;
-use std::collections::HashMap;
-use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
 use std::fmt::Write;
@@ -47,32 +32,27 @@ use winit::keyboard::KeyCode;
 use winit::raw_window_handle::HasDisplayHandle;
 use winit::window::Window;
 
-use crate::swapchain;
 use crate::pipeline;
 use crate::skybox;
 use crate::buffer;
-use crate::instance;
-use crate::physical_device;
-use crate::device;
-use crate::debug;
 use crate::others;
 use crate::per_frame_data::PerFrameData;
 use crate::render_targets_data::RenderTargetsData;
 
-const COMPUTE_POST_PROCESS: &'static str = "compute_post_process";
-const BLOOM_UPSAMPLE_ENTRY_POINT: &'static str = "bloom_upsample";
-const BLOOM_DOWNSAMPLE_ENTRY_POINT: &'static str = "bloom_downsample";
-const WRITE_SWAPCHAIN_IMAGE_ENTRY_POINT: &'static str = "write_swapchain_image";
+const COMPUTE_POST_PROCESS: &str = "compute_post_process";
+const BLOOM_UPSAMPLE_ENTRY_POINT: &str = "bloom_upsample";
+const BLOOM_DOWNSAMPLE_ENTRY_POINT: &str = "bloom_downsample";
+const WRITE_SWAPCHAIN_IMAGE_ENTRY_POINT: &str = "write_swapchain_image";
 const COMPUTE_SKY: &str = "compute_sky";
 const WRITE_CLOUDS_ENTRY_POINT: &str = "write_clouds";
 const WRITE_SKYBOX_ENTRY_POINT: &str = "write_skybox";
 const BLUR_AMBIENT_SKYBOX_ENTRY_POINT: &str = "blur_skybox_ambient";
 const COMPUTE_FULLSCREEN: &str = "fullscreen";
 
-const COMPUTE_SDF: &'static str = "compute_sdf";
-const COMPUTE_LIGHTPROBES: &'static str = "compute_lightprobes";
-pub const COMPUTE_VOXELS: &'static str = "compute_voxels";
-const COMPUTE_VXGI: &'static str = "compute_vxgi";
+const COMPUTE_SDF: &str = "compute_sdf";
+const COMPUTE_LIGHTPROBES: &str = "compute_lightprobes";
+pub const COMPUTE_VOXELS: &str = "compute_voxels";
+const COMPUTE_VXGI: &str = "compute_vxgi";
 const RASTERIZED_SKY: &str = "rasterized_background";
 const RASTERIZED: &str = "rasterized";
 const RASTERIZED_INSTANCED: &str = "rasterized_instanced";
@@ -285,7 +265,7 @@ impl InternalApp {
         drop(tmp);
 
         let ctx = &self.context;
-        self.render_targets.recreate_rt_images_and_image_views_and_update_descriptor_sets(&ctx, extent, self.args.downscale_factor);
+        self.render_targets.recreate_rt_images_and_image_views_and_update_descriptor_sets(ctx, extent, self.args.downscale_factor);
         self.context.device.device_wait_idle().unwrap();
     }
 
@@ -601,9 +581,9 @@ impl InternalApp {
         */
 
         
-        self.debug_text.update_debug_text(&device, cmd);        
+        self.debug_text.update_debug_text(device, cmd);        
 
-        let gpu_material_data = self.materials.iter().map(|x| GpuMaterialInfo::from_material(x)).collect::<Vec<_>>();
+        let gpu_material_data = self.materials.iter().map(GpuMaterialInfo::from_material).collect::<Vec<_>>();
         buffer::write_with_scratch_buffer(&self.context, cmd, scratch_buffer, cast_slice(&gpu_material_data), self.materials_buffer.buffer, 0);
 
         // ray_tracing::rebuild_tlas(dynamic_instances.iter().cloned(), &self.tlas, &mut ctx, cmd, scratch_buffer);
@@ -793,7 +773,7 @@ impl InternalApp {
 
         
         self.terrain.stuff(self.movement.position);
-        self.terrain.frame(&ctx, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
+        self.terrain.frame(ctx, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
 
         // self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::ENTIRE_FRAME_QUERY_START);
         
@@ -1166,7 +1146,7 @@ impl InternalApp {
         // );
 
         let viewport = vk::Viewport::default().height(size.y as f32).width(size.x as f32).x(0f32).y(0f32).min_depth(0f32).max_depth(1f32);
-        let render_area = vk::Rect2D::default().extent(vk::Extent2D::default().width(size.x as u32).height(size.y as u32));
+        let render_area = vk::Rect2D::default().extent(vk::Extent2D::default().width(size.x).height(size.y));
 
         let color_attachment = vk::RenderingAttachmentInfo::default()
             .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0f32; 4] } })
@@ -1271,7 +1251,7 @@ impl InternalApp {
 
         // render models
         self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED]);
-        for (_, model) in self.models.iter().enumerate() {
+        for model in self.models.iter() {
             model.render(cmd, &self.context.device, self.context.main_pipeline_layout);
         }
         
@@ -1292,7 +1272,7 @@ impl InternalApp {
         // self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_CHUNKS]);
         self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_CHUNKS]);
         // self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
-        self.terrain.render_all_chunks(&ctx, cmd, scratch_buffer, &self.materials);
+        self.terrain.render_all_chunks(ctx, cmd, scratch_buffer, &self.materials);
     
         self.context.device.cmd_end_rendering(cmd);
         // self.context.device.cmd_end_query(cmd, pipeline_statistics_query_pool, 0);

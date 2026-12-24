@@ -26,11 +26,7 @@ pub(super) unsafe fn get_physical_device_score(
             .unwrap()
     );
 
-    let intermediates = if let Some(intermediates) = crate::device::get_physical_device_features_and_check(instance, physical_device) {
-        intermediates
-    } else {
-        return None;
-    };
+    let intermediates = crate::device::get_physical_device_features_and_check(instance, physical_device)?;
     
 
     let physical_device_limits_supported =

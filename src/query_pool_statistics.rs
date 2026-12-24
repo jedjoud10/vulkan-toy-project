@@ -1,8 +1,6 @@
-use std::time::{Duration, Instant};
 use std::fmt::Write;
 use lye::vk;
 
-use crate::per_frame_data;
 
 pub const NUM_TIMESTAMP_QUERIES: usize = 6;
 pub const BUFFER_SIZE: usize = 8;

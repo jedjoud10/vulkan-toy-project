@@ -1,8 +1,8 @@
 use std::{any::{Any, TypeId}, collections::HashMap};
 
 use lye::vk;
-use gpu_allocator::vulkan::{Allocation, Allocator};
-use crate::{buffer, others, pipeline::{self, PerFrameUniformData}, query_pool_statistics, context::GraphicsContext, texture, texture_3d};
+use gpu_allocator::vulkan::Allocator;
+use crate::{buffer, others, query_pool_statistics};
 
 // TODO: how do we store? "readback callbacks" or simply readbacks for data stored in the per-frame-data?. We can store a list of <Box dyn FnOnce> but that might be inneficient
 // currently, this is stored using a type ID and a Box<dyn Any>
@@ -44,7 +44,7 @@ impl PerFrameData {
             .set_layouts(&layouts);
         
         let main_descriptor_set = device.allocate_descriptor_sets(&allocate_info).unwrap()[0];
-        crate::debug::set_object_name(main_descriptor_set, &debug_marker, "main descriptor set");
+        crate::debug::set_object_name(main_descriptor_set, debug_marker, "main descriptor set");
         log::info!("created bindless descriptor set");
 
         let cmd_buffer_create_info = vk::CommandBufferAllocateInfo::default()
@@ -56,8 +56,8 @@ impl PerFrameData {
             .unwrap()[0];
 
         
-        let query_pool = query_pool_statistics::create_query_pool(&device);
-        let pipeline_statistics_query_pool = others::create_pipeline_stats_pool(&device);
+        let query_pool = query_pool_statistics::create_query_pool(device);
+        let pipeline_statistics_query_pool = others::create_pipeline_stats_pool(device);
 
         Self {
             present_complete_semaphore,

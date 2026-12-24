@@ -51,8 +51,8 @@ fn create_skirt_sn_1d(data: &VertexSpawningData) -> Option<VertexToSpawn> {
     // log::trace!("{} {}", unoffsetted - edge_direction.as_::<usize>(), unoffsetted);
     
 
-    let p1_offsetted_index = utils::offset_to_index(unoffsetted - edge_direction.as_::<usize>(), CHUNK_SIZE_WITH_PADDING as usize);
-    let p2_offsetted_index = utils::offset_to_index(unoffsetted, CHUNK_SIZE_WITH_PADDING as usize);
+    let p1_offsetted_index = utils::offset_to_index(unoffsetted - edge_direction.as_::<usize>(), CHUNK_SIZE_WITH_PADDING);
+    let p2_offsetted_index = utils::offset_to_index(unoffsetted, CHUNK_SIZE_WITH_PADDING);
     
     let d1 = densities[p1_offsetted_index];
     let d2 = densities[p2_offsetted_index];
@@ -132,8 +132,8 @@ fn create_skirt_sn_2d(data: &VertexSpawningData) -> Option<VertexToSpawn> {
         let p1_offsetted = utils::unflatten_from_face_relative(p1_relative_offsetted, missing, direction);
         let p2_offsetted = utils::unflatten_from_face_relative(p2_relative_offsetted, missing, direction);
 
-        let p1_offsetted_index = utils::offset_to_index(position + p1_offsetted.as_::<usize>(), CHUNK_SIZE_WITH_PADDING as usize);
-        let p2_offsetted_index = utils::offset_to_index(position + p2_offsetted.as_::<usize>(), CHUNK_SIZE_WITH_PADDING as usize);
+        let p1_offsetted_index = utils::offset_to_index(position + p1_offsetted.as_::<usize>(), CHUNK_SIZE_WITH_PADDING);
+        let p2_offsetted_index = utils::offset_to_index(position + p2_offsetted.as_::<usize>(), CHUNK_SIZE_WITH_PADDING);
         
         let d1 = densities[p1_offsetted_index];
         let d2 = densities[p2_offsetted_index];
@@ -196,7 +196,7 @@ pub fn skirt_vertices(densities: &[f32], normal_lookup: &[vek::Vec3<f32>], chunk
             let maybe_vertex = if count == 2 {
                 // corner case!!!!
                 create_corner(&data)
-            } else if (count == 1) {
+            } else if count == 1  {
                 // edge case!!!
                 // None
                 create_skirt_sn_1d(&data)
@@ -270,7 +270,7 @@ fn check_edge(densities: &[f32], indices: &mut Vec<u32>, lookup: &[u32], face: u
             // equivalent to (int3)((int3)unflattened + (int3)forward - math.int3(1)) + (int3)DirectionOffsetUtils.PERPENDICULAR_OFFSETS[index * 4 + i]
             let target = vertex_offsets[index].as_::<i32>() + next_cell.as_::<i32>() - 1;
 
-            let looked_up_vertex_index = fetch_skirt_or_base_index(target, face, &lookup, skirt_lookup);
+            let looked_up_vertex_index = fetch_skirt_or_base_index(target, face, lookup, skirt_lookup);
 
             // TODO: handle skirt vertex index lookup here
             if let Some(looked_up_vertex_index) = looked_up_vertex_index {
@@ -302,12 +302,12 @@ fn fetch_skirt_or_base_index(target: vek::Vec3<i32>, face: u32, lookup: &[u32], 
         let flat_relative_index = utils::offset_to_index_flat(face_relative.as_::<usize>(), SKIRT_SIZE);
         
         // log::trace!("skirt index: {}", skirt_lookup_for_face[flat_relative_index]);
-        return Some(skirt_lookup_for_face[flat_relative_index])
+        Some(skirt_lookup_for_face[flat_relative_index])
     } else {
         let mut target = target;
 
         // reconstruct the target because of the SkirtCopyVertexIndicesJob. it uses missing as CHUNK_SIZE_WITH_PADDING-3 instead of CHUNK_SIZE_WITH_PADDING-2
-        target[direction as usize] = if (face < 3) { 0 } else { CHUNK_SIZE_WITH_PADDING as i32 - 3 };
+        target[direction as usize] = if face < 3  { 0 } else { CHUNK_SIZE_WITH_PADDING as i32 - 3 };
 
         let other = utils::try_offset_to_index(target.as_::<usize>(), CHUNK_SIZE_WITH_PADDING).map(|x| lookup[x]);
         // log::trace!("base index: {:?}", &other);
@@ -382,9 +382,9 @@ fn try_calculate_quads_or_tris(v: vek::Vec4::<u32>) -> Option<utils::QuadOrTri> 
             return None;
         }
 
-        return Some(
+        Some(
             utils::QuadOrTri::Quad(v)
-        );
+        )
     } else {
         // log::trace!("duplicate verts, triangle");
 
@@ -395,8 +395,8 @@ fn try_calculate_quads_or_tris(v: vek::Vec4::<u32>) -> Option<utils::QuadOrTri> 
             return None;
         }
 
-        return Some(
+        Some(
             utils::QuadOrTri::Tri(uniques)
-        );
+        )
     }
 }

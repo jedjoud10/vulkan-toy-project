@@ -2,11 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use lye::vk;
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
-use half::f16;
 use rand::{RngExt, SeedableRng};
-use vek::Clamp;
 
-use crate::{buffer, others, ray_tracing::{self, calculate_matrix}, context::GraphicsContext, texture_3d::{self, Texture3D}, utils::{index_to_offset, offset_to_index}};
+use crate::{buffer, ray_tracing::{self}, context::GraphicsContext, texture_3d::{self, Texture3D}, utils::offset_to_index};
 
 #[derive(Default, Clone, Copy, Zeroable, Pod)]
 #[repr(C)]
@@ -20,7 +18,7 @@ impl Aabb {
         let max = self.max;
 
         // TODO: why is `vec3::with_w` not const??? :(
-        GpuAabb { min: vek::Vec4::new(min.x, min.y, min.z, 0f32).map(|x| half::f16::from_f32(x)), max: vek::Vec4::new(max.x, max.y, max.z, 0f32).map(|x| half::f16::from_f32(x)) }
+        GpuAabb { min: vek::Vec4::new(min.x, min.y, min.z, 0f32).map(half::f16::from_f32), max: vek::Vec4::new(max.x, max.y, max.z, 0f32).map(half::f16::from_f32) }
     }
 }
 
@@ -94,8 +92,8 @@ impl Transform {
             transform.mul_point(negative_to_one)
         });
 
-        let min = vertices.iter().copied().reduce(|x, y| vek::Vec3::partial_min(x, y)).unwrap();
-        let max = vertices.iter().copied().reduce(|x, y| vek::Vec3::partial_max(x, y)).unwrap();
+        let min = vertices.iter().copied().reduce(vek::Vec3::partial_min).unwrap();
+        let max = vertices.iter().copied().reduce(vek::Vec3::partial_max).unwrap();
         let offset = 0.2f32;
 
         vek::Aabb {
@@ -186,16 +184,16 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub unsafe fn new(mut ctx: &GraphicsContext) -> Self {  
+    pub unsafe fn new(ctx: &GraphicsContext) -> Self {  
         let texture = texture_3d::create_texture_3d(ctx, vek::Extent3::broadcast(256), vk::Format::R16_SFLOAT, None, "");
         let texture2 = texture_3d::create_texture_3d(ctx, vek::Extent3::broadcast(64), vk::Format::R16G16_SFLOAT, None, "");
 
         // for some reason, using R8G8B8A8_UNORM actually harms the render time instead of improving it... wut? 
         let vxgi_texture = texture_3d::create_texture_3d(ctx, vek::Extent3::broadcast(VXGI_TEXTURE_SIZE), vk::Format::R16G16B16A16_SFLOAT, Some(6), "VXGI texture");
         
-        let tlas = ray_tracing::pre_create_tlas(&mut ctx);
+        let tlas = ray_tracing::pre_create_tlas(ctx);
         
-        let gpu_packed_aabbs_buffer = buffer::create_buffer_gpu_default_flags(&mut ctx, size_of::<GpuAabb>() * 1000, "scene BLAS AABBs buffer");
+        let gpu_packed_aabbs_buffer = buffer::create_buffer_gpu_default_flags(ctx, size_of::<GpuAabb>() * 1000, "scene BLAS AABBs buffer");
         let aabbs = vec![];
 
         let blases = Vec::new();
@@ -272,7 +270,7 @@ impl Scene {
         }
         
 
-        this.create_ghost_primitive(-vek::Vec3::unit_y(), vek::Quaternion::identity(), vek::Vec3::new(MAP_HALF_SIZE_FROM_ORIGIN as f32, 1f32, MAP_HALF_SIZE_FROM_ORIGIN as f32));
+        this.create_ghost_primitive(-vek::Vec3::unit_y(), vek::Quaternion::identity(), vek::Vec3::new(MAP_HALF_SIZE_FROM_ORIGIN, 1f32, MAP_HALF_SIZE_FROM_ORIGIN));
 
         let mut rng = rand::rngs::SmallRng::seed_from_u64(432);
         if SPAWN_PRIMITIVES {
@@ -316,7 +314,7 @@ impl Scene {
         this
     }
 
-    pub fn update(&mut self, mut elapsed: f32) {
+    pub fn update(&mut self, elapsed: f32) {
         /*
         elapsed *= 0.01f32;
         let mut rng = rand::rngs::SmallRng::seed_from_u64(elapsed.floor() as u64);
@@ -384,7 +382,7 @@ impl Scene {
         self.primitive_flat_list.len() - 1
     }
 
-    pub unsafe fn destroy(self, device: &lye::Device, acceleration_structure_device: &lye::khr::acceleration_structure::Device, mut allocator: &mut gpu_allocator::vulkan::Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, acceleration_structure_device: &lye::khr::acceleration_structure::Device, allocator: &mut gpu_allocator::vulkan::Allocator) {
         todo!()
         /*
         for chunk in self.chunks {
@@ -417,13 +415,13 @@ impl Scene {
     }
 }
 
-pub unsafe fn rebuild_gpu_scene(scene: &mut Scene, cmd: vk::CommandBuffer, scratch_buffer: &mut buffer::ScratchBuffer, mut ctx: &GraphicsContext, camera: vek::Vec3<f32>) {
+pub unsafe fn rebuild_gpu_scene(scene: &mut Scene, cmd: vk::CommandBuffer, scratch_buffer: &mut buffer::ScratchBuffer, ctx: &GraphicsContext, camera: vek::Vec3<f32>) {
     let chunk_sampled_images = scene.chunks.iter().map(|chunk| chunk.start_texture_sampled_binding).collect::<Vec<_>>();
 
     assert!(scene.primitive_flat_list.len() < MAX_PRIMITIVES);
 
-    buffer::write_with_scratch_buffer(&mut ctx, cmd, scratch_buffer, cast_slice(&scene.primitive_flat_list), scene.primitive_flat_buffer.buffer, 0);
-    buffer::write_with_scratch_buffer(&mut ctx, cmd, scratch_buffer, cast_slice(&chunk_sampled_images), scene.chunk_buffer_lookup.buffer, 0);
+    buffer::write_with_scratch_buffer(ctx, cmd, scratch_buffer, cast_slice(&scene.primitive_flat_list), scene.primitive_flat_buffer.buffer, 0);
+    buffer::write_with_scratch_buffer(ctx, cmd, scratch_buffer, cast_slice(&chunk_sampled_images), scene.chunk_buffer_lookup.buffer, 0);
 
 
     #[derive(Clone, Copy, Pod, Zeroable)]
@@ -439,17 +437,17 @@ pub unsafe fn rebuild_gpu_scene(scene: &mut Scene, cmd: vk::CommandBuffer, scrat
 
     let packed_nodes = scene.bvh.nodes.iter().map(|n| {
         PackedNode {
-            min: vek::Vec3::from(n.aabb.min.to_array()).map(|x| half::f16::from_f32(x)),
+            min: vek::Vec3::from(n.aabb.min.to_array()).map(half::f16::from_f32),
             prim_count: n.prim_count as u16,
-            max: vek::Vec3::from(n.aabb.max.to_array()).map(|x| half::f16::from_f32(x)),
+            max: vek::Vec3::from(n.aabb.max.to_array()).map(half::f16::from_f32),
             index_start: n.first_index as u16,
         }
     }).collect::<Vec<_>>();
 
     assert!(packed_nodes.len() < MAX_BVH_NODES);
     
-    buffer::write_with_scratch_buffer(&mut ctx, cmd, scratch_buffer, cast_slice(&packed_nodes), scene.bvh_nodes_buffer.buffer, 0);
-    buffer::write_with_scratch_buffer(&mut ctx, cmd, scratch_buffer, cast_slice(&scene.bvh.primitive_indices), scene.bvh_primitive_indices_lookup_buffer.buffer, 0);
+    buffer::write_with_scratch_buffer(ctx, cmd, scratch_buffer, cast_slice(&packed_nodes), scene.bvh_nodes_buffer.buffer, 0);
+    buffer::write_with_scratch_buffer(ctx, cmd, scratch_buffer, cast_slice(&scene.bvh.primitive_indices), scene.bvh_primitive_indices_lookup_buffer.buffer, 0);
     
     /*
     // update ray-tracing BLAS instances transform matrices
@@ -460,7 +458,7 @@ pub unsafe fn rebuild_gpu_scene(scene: &mut Scene, cmd: vk::CommandBuffer, scrat
 
     // send INVERSE transform matrices to GPU
     let transforms = scene.transforms.iter().map(|src| ray_tracing::to_3x4_mat(ray_tracing::calculate_matrix(src.rotation, src.position, src.scale).inverted())).collect::<Vec<_>>();
-    buffer::write_with_scratch_buffer(&mut ctx, cmd, scratch_buffer, cast_slice(&transforms), scene.inverse_transforms_buffer.buffer, 0);
+    buffer::write_with_scratch_buffer(ctx, cmd, scratch_buffer, cast_slice(&transforms), scene.inverse_transforms_buffer.buffer, 0);
 
     let mut primitive_in_cells_hash_set = HashSet::<vek::Vec3<i32>>::new();
     let mut primitive_in_cells_vector = Vec::<vek::Vec3<i32>>::new();
@@ -508,7 +506,7 @@ pub unsafe fn rebuild_gpu_scene(scene: &mut Scene, cmd: vk::CommandBuffer, scrat
     });
 
 
-    let current = HashSet::<vek::Vec3::<i32>>::from_iter(primitive_in_cells_vector.into_iter());
+    let current = HashSet::<vek::Vec3::<i32>>::from_iter(primitive_in_cells_vector);
 
 
     let added = current.difference(&previous);
@@ -668,7 +666,7 @@ pub unsafe fn dispatch_compute_chunk_sdf(
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
         ctx.device.cmd_pipeline_barrier2(cmd, &dep);
 
-        if chunks[chunk_index as usize].used {
+        if chunks[chunk_index].used {
             let group_count = crate::scene::CHUNK_LOGICAL_SIZE.div_ceil(4);
             ctx.device.cmd_dispatch(cmd, group_count, group_count, group_count);
         }

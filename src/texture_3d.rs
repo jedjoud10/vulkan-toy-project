@@ -6,7 +6,7 @@ use noise::NoiseFn;
 use rand::{RngExt, SeedableRng};
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator, ParallelIterator};
 
-use crate::{context::GraphicsContext, texture::Texture, utils::{index_to_offset, offset_to_index}};
+use crate::{context::GraphicsContext, utils::{index_to_offset, offset_to_index}};
 
 
 // from https://github.com/jedjoud10/vulkan-toy-project/blob/d3ae7315d94f54a213fa6a757dd69f45cb8eb8b2/src/voxel.rs
@@ -52,7 +52,7 @@ pub unsafe fn create_texture_3d(
     let mut allocator = allocator.lock().unwrap();
     let allocation = allocator
         .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
-            name: name,
+            name,
             requirements,
             linear: false,
             allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
@@ -148,7 +148,7 @@ pub unsafe fn generate_write_cpu_sdf_to_image(host_image_copy_device: &mut &lye:
     let mut rng = rand::rngs::SmallRng::seed_from_u64(1234);
     
     // use an iterative process to generate smaller spheres on larger spheres (resembling fBm)
-    let mut src_points = Vec::<(vek::Vec4::<f32>)>::new();
+    let src_points = Vec::<vek::Vec4::<f32> >::new();
     let mut stack = Vec::<(usize, vek::Vec4::<f32>)>::new();
 
     // create seeds
@@ -304,7 +304,7 @@ fn jump_flood_w_negative(pixels: Vec<f32>) -> Vec<f32> {
     let a = jump_flood(pixels.clone(), false);
     let mut b = jump_flood(pixels, true);
     
-    for (dst, src) in b.iter_mut().zip(a.into_iter()) {
+    for (dst, src) in b.iter_mut().zip(a) {
         *dst += src;
     }
 
@@ -312,21 +312,21 @@ fn jump_flood_w_negative(pixels: Vec<f32>) -> Vec<f32> {
 }
 
 fn d(p: vek::Vec3<f32>) -> f32 {
-    let mut d = p.y;
+    let d = p.y;
     let scale = 40.0f32;
-    return p.y - 5.0 + (p.x.sin() + p.z.cos()) * 10.0;
+    p.y - 5.0 + (p.x.sin() + p.z.cos()) * 10.0
 }
 
 pub fn generate_terrain_chunk_data(offset: vek::Vec3<i32>, size: u32) -> Vec<f16> {
     log::info!("calculating SDF");
 
-    let texels = (0..(size*size*size)).into_par_iter().map(|i| {
+    
+
+    (0..(size*size*size)).into_par_iter().map(|i| {
         let p = index_to_offset(i as usize, size as usize);
         let fp = p.as_::<f32>() * 0.5 + offset.as_::<f32>() * 32f32;
         f16::from_f32(d(fp) / 2.0)
-    }).collect::<Vec<_>>();
-
-    texels
+    }).collect::<Vec<_>>()
 }
 
 pub fn generate_terrain_chunk_data2(offset: vek::Vec3<i32>, size: u32) -> Vec<f16> {
@@ -345,9 +345,9 @@ pub fn generate_terrain_chunk_data2(offset: vek::Vec3<i32>, size: u32) -> Vec<f1
         density
     }).collect::<Vec<_>>();
 
-    let texels = jump_flood_w_negative(seeds).into_iter().map(|x| f16::from_f32(x * 0.25)).collect::<Vec<_>>();
+    
 
-    texels
+    jump_flood_w_negative(seeds).into_iter().map(|x| f16::from_f32(x * 0.25)).collect::<Vec<_>>()
 }
 
 pub unsafe fn write_image_data_host_image_copy(host_image_copy_device: &mut &lye::ext::host_image_copy::Device, bytes: &[u8], image: vk::Image, size: u32) {

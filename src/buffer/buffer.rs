@@ -74,7 +74,7 @@ pub unsafe fn create_buffer_with_location_with_flags_temporary(
         })
         .unwrap();
 
-    crate::debug::set_object_name(buffer, &debug_marker, name);
+    crate::debug::set_object_name(buffer, debug_marker, name);
     
     let device_memory = allocation.memory();
     device.bind_buffer_memory(buffer, device_memory, allocation.offset()).unwrap();

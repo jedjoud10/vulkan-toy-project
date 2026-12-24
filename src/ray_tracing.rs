@@ -64,7 +64,7 @@ pub unsafe fn rebuild_blas(
                 .vertex_format(vk::Format::R32G32B32_SFLOAT)
                 .vertex_data(vk::DeviceOrHostAddressConstKHR { device_address: vertex_data_device_address + (vertex_stride * vertex_offset) as u64 })
                 .index_data(vk::DeviceOrHostAddressConstKHR { device_address: index_data_device_address + (index_stride * index_offset) as u64 });
-            let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { triangles: triangles };
+            let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { triangles };
 
             let geometry = vk::AccelerationStructureGeometryKHR::default()
                 .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
@@ -77,7 +77,7 @@ pub unsafe fn rebuild_blas(
             let aabbs = vk::AccelerationStructureGeometryAabbsDataKHR::default()
                 .stride(size_of::<AccelerationStructureAabb>() as u64)
                 .data(vk::DeviceOrHostAddressConstKHR { device_address: aabb_buffer_address });
-            let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { aabbs: aabbs };
+            let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { aabbs };
 
             let geometry = vk::AccelerationStructureGeometryKHR::default()
                 .geometry_type(vk::GeometryTypeKHR::AABBS)
@@ -180,7 +180,7 @@ pub unsafe fn create_blas(
                 .vertex_format(vk::Format::R32G32B32_SFLOAT)
                 .vertex_data(vk::DeviceOrHostAddressConstKHR { device_address: vertex_data_device_address + (vertex_stride * vertex_offset) as u64 })
                 .index_data(vk::DeviceOrHostAddressConstKHR { device_address: index_data_device_address + (index_stride * index_offset) as u64 });
-            let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { triangles: triangles };
+            let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { triangles };
 
             let geometry = vk::AccelerationStructureGeometryKHR::default()
                 .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
@@ -193,7 +193,7 @@ pub unsafe fn create_blas(
             let aabbs = vk::AccelerationStructureGeometryAabbsDataKHR::default()
                 .stride(size_of::<AccelerationStructureAabb>() as u64)
                 .data(vk::DeviceOrHostAddressConstKHR { device_address: aabb_buffer_address });
-            let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { aabbs: aabbs };
+            let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { aabbs };
 
             let geometry = vk::AccelerationStructureGeometryKHR::default()
                 .geometry_type(vk::GeometryTypeKHR::AABBS)
@@ -256,7 +256,7 @@ pub fn instantiate_blas(rotation: vek::Quaternion<f32>, position: vek::Vec3<f32>
         .instance_custom_index(instance_index_low_24)
         .mask(mask as u32)
         .instance_shader_binding_table_record_offset(0)
-        .flags(vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE.as_raw() as u32)
+        .flags(vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE.as_raw())
         .acceleration_structure_reference(data.acceleration_structure_address)
 }
 
@@ -294,7 +294,7 @@ pub unsafe fn pre_create_tlas(
     log::trace!("precreating TLAS");
     let instances = vk::AccelerationStructureGeometryInstancesDataKHR::default()
         .array_of_pointers(false);
-    let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { instances: instances };
+    let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { instances };
     let geometry = vk::AccelerationStructureGeometryKHR::default()
         .geometry_type(vk::GeometryTypeKHR::INSTANCES)
         .geometry(geometry_tmp)
@@ -342,7 +342,7 @@ pub unsafe fn rebuild_tlas(
     }
 
     // the ONLY reason we are doing an unsafe `slice_from_raw_parts` is because vk::AccelerationStructureInstanceKHR does not implement bytemuck Pod/Zeroable
-    let bytes = blases.len() * size_of::<vk::AccelerationStructureInstanceKHR>();
+    let bytes = std::mem::size_of_val(blases);
     let ptr = blases.as_ptr() as *const u8;
     let data = &*slice_from_raw_parts(ptr, bytes);
 
@@ -367,7 +367,7 @@ pub unsafe fn rebuild_tlas(
     let instances = vk::AccelerationStructureGeometryInstancesDataKHR::default()
         .array_of_pointers(false)
         .data(vk::DeviceOrHostAddressConstKHR { device_address: written_address });
-    let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { instances: instances };
+    let geometry_tmp = vk::AccelerationStructureGeometryDataKHR { instances };
 
     let geometry = vk::AccelerationStructureGeometryKHR::default()
         .geometry_type(vk::GeometryTypeKHR::INSTANCES)

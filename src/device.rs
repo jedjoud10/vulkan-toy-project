@@ -1,7 +1,7 @@
 
-use std::{ffi::c_void, marker::PhantomData};
+use std::marker::PhantomData;
 
-use lye::vk::{self, Bool32, StructureType, TaggedStructure};
+use lye::vk::{self, TaggedStructure};
 
 use crate::others;
 use crate::swapchain::SurfaceType;

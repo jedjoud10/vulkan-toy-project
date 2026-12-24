@@ -39,7 +39,9 @@ impl AsyncMesher {
         let _threads = (0..4).into_iter().map(|thread_id| {
             let tx = result_tx.clone();
             let request_rx = request_rx.clone();
-            let thread = std::thread::spawn(move || {
+            
+
+            std::thread::spawn(move || {
                 loop {                
                     if let Ok(MeshingRequest { node, data }) = request_rx.recv() {
                         let mut positive = false;
@@ -62,7 +64,7 @@ impl AsyncMesher {
                             
                             let chunk_position = node.position();
                             let chunk_size = node.size();
-                            let chunk_scale = (chunk_size as f32 / super::CHUNK_SIZE as f32);
+                            let chunk_scale = chunk_size as f32 / super::CHUNK_SIZE as f32;
                     
                             let mesh = mesh_chunk(&chunk.data, chunk_position, chunk_scale);
                             log::trace!("TID: {thread_id}. vert count: {}. index count: {}", mesh.vertices.len(), mesh.indices.len());
@@ -78,9 +80,7 @@ impl AsyncMesher {
                         }
                     }
                 }
-            });
-
-            thread
+            })
         }).collect::<Vec<_>>();
         
         Self {
@@ -107,13 +107,13 @@ pub fn mesh_chunk(densities: &[f32], chunk_position: vek::Vec3<i32>, chunk_scale
     let mut lookup = vec![u32::MAX; CHUNK_VOLUME];
     let mut normals_lookup = vec![vek::Vec3::<f32>::zero(); CHUNK_VOLUME];
     
-    compute_normals(&densities, &mut normals_lookup);
+    compute_normals(densities, &mut normals_lookup);
 
     // first pass will generate vertex positions
-    core_vertices(&densities, chunk_position, chunk_scale, &mut vertices, &mut normals, &normals_lookup, &mut lookup);
+    core_vertices(densities, chunk_position, chunk_scale, &mut vertices, &mut normals, &normals_lookup, &mut lookup);
 
     // second pass will generate quads
-    core_quads(&densities, &mut indices, &lookup);
+    core_quads(densities, &mut indices, &lookup);
 
     for face in 0..6 {
         let mut skirt_lookup = vec![u32::MAX; skirts::SKIRT_FACE];
@@ -121,10 +121,10 @@ pub fn mesh_chunk(densities: &[f32], chunk_position: vek::Vec3<i32>, chunk_scale
         let negative = face < 3;
 
         // first pass will generate vertex positions ON THE SKIRT FACE
-        skirt_vertices(&densities, &normals_lookup, chunk_position, chunk_scale, &mut vertices, &mut normals, &mut skirt_lookup, direction, negative, face);
+        skirt_vertices(densities, &normals_lookup, chunk_position, chunk_scale, &mut vertices, &mut normals, &mut skirt_lookup, direction, negative, face);
         
         // second pass will generate quads BETWEEN the skirt vertices and base mesh
-        skirt_quads(&densities, &mut indices, &lookup, face, skirt_lookup, direction);
+        skirt_quads(densities, &mut indices, &lookup, face, skirt_lookup, direction);
     }
     
     MeshedChunk {

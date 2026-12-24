@@ -1,5 +1,5 @@
 use lye::vk::{self};
-use std::{ffi::{CStr, CString, c_void}, str::FromStr};
+use std::{ffi::{CStr, CString}, str::FromStr};
 
 pub unsafe fn create_debug_messenger_create_info() -> vk::DebugUtilsMessengerCreateInfoEXT<'static>
 {
@@ -84,7 +84,7 @@ pub unsafe extern "system" fn debug_callback(
             "{:?} [{} ({})] : {}\n",
             message_types,
             message_id_name.to_str().unwrap(),
-            &message_id_number.to_string(),
+            message_id_number,
             message.to_str().unwrap(),
         ),
         INFO => {
@@ -95,7 +95,7 @@ pub unsafe extern "system" fn debug_callback(
                     "{:?} [{} ({})] : {}\n",
                     message_types,
                     message_id_name.to_str().unwrap(),
-                    &message_id_number.to_string(),
+                    message_id_number,
                     message.to_str().unwrap(),
                 )
             }
@@ -104,14 +104,14 @@ pub unsafe extern "system" fn debug_callback(
             "{:?} [{} ({})] : {}\n",
             message_types,
             message_id_name.to_str().unwrap(),
-            &message_id_number.to_string(),
+            message_id_number,
             message.to_str().unwrap(),
         ),
         ERROR => log::error!(
             "{:?} [{} ({})] : {}\n",
             message_types,
             message_id_name.to_str().unwrap(),
-            &message_id_number.to_string(),
+            message_id_number,
             message.to_str().unwrap(),
         ),
         _ => {}

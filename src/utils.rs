@@ -58,7 +58,7 @@ pub fn child_index_to_child_offset(index: usize) -> vek::Vec3<usize> {
 }
 
 pub fn unlerp(x: f32, a: f32, b: f32) -> f32 {
-    return (x - a) / (b - a);
+    (x - a) / (b - a)
 }
 
 pub const OFFSETS: [vek::Vec3::<i32>; 6] = [
@@ -95,5 +95,5 @@ pub const ZERO_TO_ONE_CUBE_VERTICES: [vek::Vec3::<f32>; 8] = [
 pub fn look_at(eye: vek::Vec3<f32>, target: vek::Vec3<f32>) -> vek::Quaternion<f32> {
     let forward = (target - eye).normalized();
     let front = vek::Vec3::unit_z();
-    return vek::Quaternion::rotation_from_to_3d(front, forward);
+    vek::Quaternion::rotation_from_to_3d(front, forward)
 }

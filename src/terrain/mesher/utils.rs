@@ -83,7 +83,7 @@ pub const FORWARD: [vek::Vec3::<i32>; 3] = [
 ];
 
 pub fn unlerp(x: f32, a: f32, b: f32) -> f32 {
-    return (x - a) / (b - a);
+    (x - a) / (b - a)
 }
 
 pub const EDGE_POSITIONS_0: [vek::Vec3<u32>; 12] = [

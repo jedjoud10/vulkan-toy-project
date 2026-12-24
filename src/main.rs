@@ -1,4 +1,6 @@
 #![allow(unsafe_op_in_unsafe_fn)]
+#![allow(unused_variables)]
+#![allow(dead_code)]
 
 
 mod debug;
@@ -160,8 +162,6 @@ pub fn main() {
     let mut reference = &mut builder;
     
     {
-        #[cfg(all(unix, not(target_os = "macos")))] // Desktop only
-        {
             use winit::platform::wayland::EventLoopBuilderExtWayland;
             use winit::platform::x11::EventLoopBuilderExtX11;   
         
@@ -170,8 +170,7 @@ pub fn main() {
             } else {
                 reference = reference.with_wayland()
             }
-        }
-    };
+        };
 
     let event_loop = reference.build().unwrap();
 

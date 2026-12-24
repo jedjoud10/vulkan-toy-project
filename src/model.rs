@@ -2,7 +2,7 @@ use lye::vk;
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::Allocator;
 
-use crate::{buffer, debug, material::Material, others, ray_tracing, context::GraphicsContext, texture};
+use crate::{buffer, others, ray_tracing, context::GraphicsContext};
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -29,7 +29,7 @@ pub struct Model {
 }
 
 impl Model {
-    pub unsafe fn new(position: vek::Vec3<f32>, name: &str, ctx: &GraphicsContext, material_index: u32, cmd: vk::CommandBuffer, mut writer: &mut buffer::ScratchBuffer) -> Self {
+    pub unsafe fn new(position: vek::Vec3<f32>, name: &str, ctx: &GraphicsContext, material_index: u32, cmd: vk::CommandBuffer, writer: &mut buffer::ScratchBuffer) -> Self {
         let obj_model_bytes = others::load_model(name).unwrap();
         let obj = obj::load_obj::<obj::TexturedVertex, &[u8], u32>(&obj_model_bytes).unwrap();
 
@@ -50,13 +50,13 @@ impl Model {
 
         meshopt::optimize_vertex_cache_in_place(&mut indices, vertex_count);
 
-        let vertex_positions_buffer = buffer::create_buffer_write_with_scratch_buffer(ctx, cmd, &mut writer, cast_slice(positions.as_slice()), "vertex positions buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
+        let vertex_positions_buffer = buffer::create_buffer_write_with_scratch_buffer(ctx, cmd, writer, cast_slice(positions.as_slice()), "vertex positions buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
         
-        let vertex_normals_buffer = buffer::create_buffer_write_with_scratch_buffer(ctx, cmd, &mut writer, cast_slice(normals.as_slice()), "vertex normals buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
+        let vertex_normals_buffer = buffer::create_buffer_write_with_scratch_buffer(ctx, cmd, writer, cast_slice(normals.as_slice()), "vertex normals buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
 
-        let vertex_uvs_buffer = buffer::create_buffer_write_with_scratch_buffer(ctx, cmd, &mut writer, cast_slice(uvs.as_slice()), "vertex uvs buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
+        let vertex_uvs_buffer = buffer::create_buffer_write_with_scratch_buffer(ctx, cmd, writer, cast_slice(uvs.as_slice()), "vertex uvs buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
 
-        let index_buffer = buffer::create_buffer_write_with_scratch_buffer(ctx, cmd, &mut writer, cast_slice(indices.as_slice()), "index buffer", vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
+        let index_buffer = buffer::create_buffer_write_with_scratch_buffer(ctx, cmd, writer, cast_slice(indices.as_slice()), "index buffer", vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
 
         let vertex_buffer_barrier = vk::BufferMemoryBarrier2::default()
             .buffer(vertex_positions_buffer.buffer)
@@ -84,7 +84,7 @@ impl Model {
         ctx.device.cmd_pipeline_barrier2(cmd, &dep);
 
         let blas = ray_tracing::create_blas(ctx, cmd, ray_tracing::BlasGeometry::Triangles {
-            vertex_count: vertex_count,
+            vertex_count,
             vertex_offset: 0,
             vertex_stride: size_of::<vek::Vec3<f32>>(),
             index_count: indices.len(),
@@ -186,7 +186,7 @@ impl Model {
             vertex_buffer_address: self.vertex_positions_buffer.address,
             normal_buffer_address: self.vertex_normals_buffer.address,
             uv_buffer_address: self.vertex_uvs_buffer.address,
-            instance_buffer_address: scratchy.write_bytes(cast_slice(&instances)).buffer_device_address_start,
+            instance_buffer_address: scratchy.write_bytes(cast_slice(instances)).buffer_device_address_start,
             _padding: 0,            
         };
 

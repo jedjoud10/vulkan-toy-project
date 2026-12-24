@@ -1,4 +1,3 @@
-use vek::Clamp;
 use super::*;
 use super::utils;
 
@@ -57,7 +56,7 @@ pub fn core_quads(densities: &[f32], indices: &mut Vec<u32>, lookup: &Vec<u32>) 
                         }
 
                         // don't do anything if quad contains invalid vertices
-                        if quad_vertex_indices.iter().any(|x| *x == u32::MAX) {
+                        if quad_vertex_indices.contains(&u32::MAX) {
                             continue;
                         }
 
@@ -89,8 +88,8 @@ pub fn core_vertices(densities: &[f32], chunk_position: vek::Vec3<i32>, chunk_sc
                     let p1_offsetted = utils::EDGE_POSITIONS_0[edge];
                     let p2_offsetted = utils::EDGE_POSITIONS_1[edge];
 
-                    let p1_offsetted_index = utils::offset_to_index(pos + p1_offsetted.as_::<usize>(), CHUNK_SIZE_WITH_PADDING as usize);
-                    let p2_offsetted_index = utils::offset_to_index(pos + p2_offsetted.as_::<usize>(), CHUNK_SIZE_WITH_PADDING as usize);
+                    let p1_offsetted_index = utils::offset_to_index(pos + p1_offsetted.as_::<usize>(), CHUNK_SIZE_WITH_PADDING);
+                    let p2_offsetted_index = utils::offset_to_index(pos + p2_offsetted.as_::<usize>(), CHUNK_SIZE_WITH_PADDING);
 
                     let d1 = densities[p1_offsetted_index];
                     let d2 = densities[p2_offsetted_index];

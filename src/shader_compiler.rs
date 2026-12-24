@@ -1,8 +1,5 @@
-use std::{
-    borrow::Cow, cell::{Cell, LazyCell, OnceCell, RefCell}, collections::HashMap, env, ffi::CString, fs::{self, DirEntry, File}, io::Write, path::{Path, PathBuf}
-};
+use std::collections::HashMap;
 
-use rayon::iter::{IntoParallelIterator, Once, ParallelIterator};
 
 
 
@@ -13,13 +10,14 @@ pub struct ShaderCompilationResult {
 
 #[cfg(not(feature = "shader-hot-reload"))]
 pub mod compiler {
+    use rayon::iter::{IntoParallelIterator, Once, ParallelIterator};
     use super::*;
 
     // TODO: implement some sort of caching system that avoid recompiling shaders that have already been compiled
     // compiles shaders that are actually used by pipelines. does NOT compile unused shaders
     pub fn compile_required_shaders(panic_on_error: bool, pipelines: &[crate::pipeline::PipelineCreateSettings]) -> Result<ShaderCompilationResult, ()> {
         let compiled = HashMap::from_iter(
-            pipelines.into_iter().map(|pipeline| {
+            pipelines.iter().map(|pipeline| {
                 // TODO: handle errors more elegantly
                 // TODO: disable shader hot-reloading capability when we do not support the feature (avoids spooling up the extra shader compilation thread)
                 let name_with_extension = format!("{}.spv", pipeline.file_name_without_extension);
@@ -36,6 +34,11 @@ pub mod compiler {
 
 #[cfg(feature = "shader-hot-reload")]
 pub mod compiler {
+    use rayon::iter::{IntoParallelIterator, Once, ParallelIterator};
+    use std::{
+        borrow::Cow, cell::{Cell, LazyCell, OnceCell, RefCell}, collections::HashMap, env, ffi::CString, fs::{self, DirEntry, File}, io::Write, path::{Path, PathBuf}
+    };
+
     use super::*;
     use shader_slang::{CompileTarget, CompilerOptions, ComponentType, DebugInfoLevel, GlobalSession, Module, OptimizationLevel, Session, SessionDesc, TargetDesc};
     type CompilationError = (String, shader_slang::Error);

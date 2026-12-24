@@ -1,12 +1,11 @@
-use std::{borrow::Cow, io::{BufRead, Read}};
+use std::{borrow::Cow, io::Read};
 
-use lye::vk;
-use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
-use gpu_allocator::vulkan::{Allocation, Allocator};
+use bytemuck::{Pod, Zeroable};
+use gpu_allocator::vulkan::Allocator;
 use image::{EncodableLayout, GenericImage, GenericImageView};
 
 use bitflags::bitflags;
-use crate::{buffer, others, per_frame_data, context::GraphicsContext, texture::{self, Texture, create_texture}};
+use crate::{others, per_frame_data, context::GraphicsContext, texture::{self, Texture, create_texture}};
 
 bitflags! {
     #[derive(Clone, Copy, Pod, Zeroable)]
@@ -48,12 +47,12 @@ const RESIZE_IMAGE_FILTER: image::imageops::FilterType = image::imageops::Filter
 fn load_dynamic_image(image_file_bytes: &[u8], size: u32) -> image::DynamicImage {
     let dynamic_image = image::load_from_memory(image_file_bytes).unwrap();
 
-    let dynamic_image = if size != dynamic_image.width() {
+    
+    if size != dynamic_image.width() {
         dynamic_image.resize_exact(size, size, RESIZE_IMAGE_FILTER)
     } else {
         dynamic_image
-    };
-    dynamic_image
+    }
 }
 
 
@@ -110,7 +109,7 @@ fn load_channel_map_from_zipped_archive<R: std::io::Seek + std::io::Read>(materi
             let s = format!("/textures/{material_name}_{map_name}_1k.{file_extension}");
 
             let p = std::path::Path::new(&s);
-            log::debug!("checking zipped path: {:?}", &p);
+            log::debug!("checking zipped path: {:?}", p);
             if let Ok(mut albedo_file) = stream.by_path(p) {
                 log::debug!("file exists, loading zipped data");
                 let mut data = vec![0; albedo_file.size() as usize];
@@ -172,22 +171,22 @@ impl Material {
         // AO: 1
         // ROUGHNESS: 1
         // METALLIC: 0
-        let (mut pixels, _) = arm_texture.samples.as_chunks_mut::<3>();
+        let (pixels, _) = arm_texture.samples.as_chunks_mut::<3>();
         pixels.fill([u8::MAX, u8::MAX, 0]);
 
         if let Some(ao_image_file_bytes) = load_file("ao") {
             let dynamic_image = image::load_from_memory(&ao_image_file_bytes).unwrap();
-            store_in_channel_old(&mut pixels, dynamic_image, 0, size);
+            store_in_channel_old(pixels, dynamic_image, 0, size);
         }
 
         if let Some(ao_image_file_bytes) = load_file("roughness") {
             let dynamic_image = image::load_from_memory(&ao_image_file_bytes).unwrap();
-            store_in_channel_old(&mut pixels, dynamic_image, 1, size);
+            store_in_channel_old(pixels, dynamic_image, 1, size);
         }
 
         if let Some(ao_image_file_bytes) = load_file("metallic") {
             let dynamic_image = image::load_from_memory(&ao_image_file_bytes).unwrap();
-            store_in_channel_old(&mut pixels, dynamic_image, 2, size);
+            store_in_channel_old(pixels, dynamic_image, 2, size);
         }
         
         let arm_dynamic_image = image::DynamicImage::ImageRgb8(image::RgbImage::from_vec(size, size, arm_texture.samples).unwrap());
@@ -220,7 +219,7 @@ impl Material {
     }
     
     pub fn add_per_frame_sampled_images(&mut self, sampled_image_infos: &mut per_frame_data::BindlessImageAllocator) {
-        self.base_index = sampled_image_infos.current() as u32;
+        self.base_index = sampled_image_infos.current();
 
         sampled_image_infos.push(self.tex1.image_view);
         sampled_image_infos.push(self.tex2.image_view);
@@ -241,10 +240,10 @@ unsafe fn load_from_maps_and_upload_tex1_tex2(
     let mut height_texture_data: Option<image::DynamicImage> = None;
         
     rayon::scope(|scope| {
-        scope.spawn(|_| albedo_texture_data = Some(load_dynamic_image(&albedo_data, size)));
-        scope.spawn(|_| normal_texture_data = Some(load_dynamic_image(&normal_data, size)));
-        scope.spawn(|_| arm_texture_data = Some(load_dynamic_image(&arm_data, size)));
-        scope.spawn(|_| height_texture_data = height_data.map(|height_data| load_dynamic_image(&height_data, size)));
+        scope.spawn(|_| albedo_texture_data = Some(load_dynamic_image(albedo_data, size)));
+        scope.spawn(|_| normal_texture_data = Some(load_dynamic_image(normal_data, size)));
+        scope.spawn(|_| arm_texture_data = Some(load_dynamic_image(arm_data, size)));
+        scope.spawn(|_| height_texture_data = height_data.map(|height_data| load_dynamic_image(height_data, size)));
     });
 
     let mut flags = GpuMaterialFlags::empty();
@@ -302,8 +301,8 @@ unsafe fn create_tex1_from_maps(
     
 
     let bytes: &[u8] = image.as_bytes();
-    let tex1 = create_texture(ctx, Some(&bytes), size, texture::FormatType::Rgba, true);
-    tex1
+    
+    create_texture(ctx, Some(bytes), size, texture::FormatType::Rgba, true)
 }
 
 unsafe fn create_tex2_from_maps(
@@ -324,6 +323,6 @@ unsafe fn create_tex2_from_maps(
     }
 
     let bytes: &[u8] = image.as_bytes();
-    let tex2 = create_texture(ctx, Some(&bytes), size, texture::FormatType::Rgba, false);
-    tex2
+    
+    create_texture(ctx, Some(bytes), size, texture::FormatType::Rgba, false)
 }

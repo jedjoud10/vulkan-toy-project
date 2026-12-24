@@ -161,8 +161,8 @@ pub unsafe fn create_generic_pipeline(
 
             GenericPipeline::Compute(GenericComputePipeline {
                 module: shader_module,
-                entry_points: entry_points.into_iter().map(|entry_point_name| {
-                    (*entry_point_name, create_single_entry_point_pipeline(device, binder, shader_module, *entry_point_name, pipeline_layout, spec_constants))
+                entry_points: entry_points.iter().map(|entry_point_name| {
+                    (*entry_point_name, create_single_entry_point_pipeline(device, binder, shader_module, entry_point_name, pipeline_layout, spec_constants))
                 }).collect::<HashMap::<&'static str, SingleEntryPointWrapper>>()
             })
         },
@@ -219,7 +219,7 @@ pub unsafe fn create_graphics_pipeline_mesh_shader(
     }
 
     let dynamic_state = vk::PipelineDynamicStateCreateInfo::default()
-        .dynamic_states(&DYNAMIC_STATES);
+        .dynamic_states(DYNAMIC_STATES);
 
     let color_attachment_formats = [vk::Format::R16G16B16A16_SFLOAT];
     let mut next = vk::PipelineRenderingCreateInfo::default()
@@ -314,7 +314,7 @@ pub unsafe fn create_graphics_pipeline(
     let stages = [vertex_shader_stage_create_info, fragment_shader_stage_create_info];
 
     let dynamic_state = vk::PipelineDynamicStateCreateInfo::default()
-        .dynamic_states(&DYNAMIC_STATES);
+        .dynamic_states(DYNAMIC_STATES);
 
     let color_attachment_formats = [vk::Format::R16G16B16A16_SFLOAT];
     let mut next = vk::PipelineRenderingCreateInfo::default()
@@ -458,7 +458,7 @@ pub unsafe fn create_bindless_pipeline_layout(device: &lye::Device, binder: &Opt
         .create_pipeline_layout(&compute_pipeline_test_layout_create_info, None)
         .unwrap();
 
-    crate::debug::set_object_name(pipeline_layout, binder, format!("main bindless pipeline layout"));
+    crate::debug::set_object_name(pipeline_layout, binder, "main bindless pipeline layout");
     pipeline_layout
 }
 
@@ -500,8 +500,8 @@ impl DedicatedPipelineRecompiler {
         let result = self.result_channel.recv().unwrap();
 
         if let Some(result) = result {
-            graphics.extend(result.graphics_pipelines.into_iter());
-            compute.extend(result.compute_pipelines.into_iter());
+            graphics.extend(result.graphics_pipelines);
+            compute.extend(result.compute_pipelines);
             self.last_time_taken = result.time_taken;
         } else {
             panic!("error during initial shader compilation");
@@ -518,15 +518,15 @@ impl DedicatedPipelineRecompiler {
                 device.device_wait_idle().unwrap();
                 
                 for (_, graphic_pipeline) in graphics.drain() {
-                    graphic_pipeline.destroy(&device);
+                    graphic_pipeline.destroy(device);
                 }
             
                 for (_, compute_pipeline) in compute.drain() {
-                    compute_pipeline.destroy(&device);
+                    compute_pipeline.destroy(device);
                 }
 
-                graphics.extend(result.graphics_pipelines.into_iter());
-                compute.extend(result.compute_pipelines.into_iter());
+                graphics.extend(result.graphics_pipelines);
+                compute.extend(result.compute_pipelines);
                 self.last_time_taken = result.time_taken;
                 self.errored = false;
             } else {
@@ -545,7 +545,7 @@ pub fn spool_up_dedicated_compilation_thread(settings: Vec<PipelineCreateSetting
 
     let thread = std::thread::spawn(move || {
         loop {                
-            if let Ok(_) = rx_req.recv() {
+            if rx_req.recv().is_ok() {
                 let result = unsafe {
                     compile_pipelines(&settings, &compiler, false)
                 };
@@ -570,7 +570,7 @@ unsafe fn compile_pipelines(
     compiler: &PipelineCompilationContext,
     first_time: bool,
 ) -> Option<PipelineCompilationResult> {
-    let compiled = crate::shader_compiler::compiler::compile_required_shaders(first_time, &settings);
+    let compiled = crate::shader_compiler::compiler::compile_required_shaders(first_time, settings);
 
     let crate::shader_compiler::ShaderCompilationResult {
         compiled,
@@ -596,7 +596,7 @@ unsafe fn compile_pipelines(
         // previous assertion upholds that the number of bytes is a multiple of word size
         let mut vec = vec![0u32; len / 4];
         let dst_slice = bytemuck::cast_slice_mut::<u32, u8>(vec.as_mut_slice());
-        dst_slice.copy_from_slice(&raw_bytes);
+        dst_slice.copy_from_slice(raw_bytes);
 
         let raw_words = &vec;
         let pipeline = create_generic_pipeline(raw_words, &compiler.device, &compiler.debug_marker, compiler.main_pipeline_layout, setting);

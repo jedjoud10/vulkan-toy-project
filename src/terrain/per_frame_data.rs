@@ -1,12 +1,8 @@
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex, RwLock, atomic::AtomicBool, mpsc::Receiver}, thread::JoinHandle};
 
 use lye::{vk};
-use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
-use gpu_allocator::vulkan::{Allocation, Allocator};
-use noise::NoiseFn;
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use gpu_allocator::vulkan::Allocator;
 
-use crate::{buffer, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, context::GraphicsContext};
+use crate::{buffer, context::GraphicsContext};
 
 // contains an 4x4x4 volume of chunks
 // indexed using utils::offset_to_index(offset, 4)
@@ -26,7 +22,7 @@ impl PerFrameChunkGenerationData {
         };
 
         let readback_voxel_image = crate::texture_3d::create_texture_3d(ctx, extent, vk::Format::R32_SFLOAT, None, "readback voxel image");
-        let readback_voxel_buffer = crate::buffer::create_buffer_with_location_with_flags_super(ctx, size_of::<f32>() * super::MULTI_CHUNK_TEXTURE_VOLUME as usize, "readback voxel buffer", vk::BufferUsageFlags::STORAGE_BUFFER, gpu_allocator::MemoryLocation::GpuToCpu);
+        let readback_voxel_buffer = crate::buffer::create_buffer_with_location_with_flags_super(ctx, size_of::<f32>() * super::MULTI_CHUNK_TEXTURE_VOLUME, "readback voxel buffer", vk::BufferUsageFlags::STORAGE_BUFFER, gpu_allocator::MemoryLocation::GpuToCpu);
         let multi_chunk_buffer = crate::buffer::create_buffer_gpu_default_flags(ctx, size_of::<vek::Vec4<f32>>() * super::NUM_MULTI_CHUNKS, "multi chunk buffer");
 
         Self {

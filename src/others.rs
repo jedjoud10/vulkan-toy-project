@@ -75,7 +75,7 @@ pub unsafe fn create_descriptor_pool_and_bindless_descriptor_set(device: &lye::D
             .stage_flags(vk::ShaderStageFlags::ALL),
     ];
 
-    let binding_flags = std::iter::repeat(vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND).take(bindings.len()).collect::<SmallVec<[_; 10]>>();
+    let binding_flags = std::iter::repeat_n(vk::DescriptorBindingFlags::PARTIALLY_BOUND | vk::DescriptorBindingFlags::UPDATE_AFTER_BIND, bindings.len()).collect::<SmallVec<[_; 10]>>();
     let mut descriptor_set_layout_binding_flags_create_info = vk::DescriptorSetLayoutBindingFlagsCreateInfo::default()
         .binding_flags(binding_flags.as_slice());
 

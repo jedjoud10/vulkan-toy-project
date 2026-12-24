@@ -1,64 +1,25 @@
 use lye::vk;
-use bytemuck::Pod;
-use bytemuck::Zeroable;
-use bytemuck::bytes_of;
-use bytemuck::cast_slice;
-use bytesize::ByteSize;
-use crossbeam::epoch::Owned;
-use rand::RngExt;
-use rand::SeedableRng;
-use rayon::iter::IntoParallelIterator;
-use rayon::iter::ParallelExtend;
 use rayon::iter::ParallelIterator;
 use smallvec::SmallVec;
-use crate::material::GpuMaterialInfo;
-use crate::model;
-use crate::ray_tracing;
 use crate::pipeline::ComputePipelines;
 use crate::pipeline::GraphicsPipelines;
-use crate::scene;
-use crate::texture_3d;
-use crate::query_pool_statistics;
-use crate::debug_text;
-use crate::input::Button;
-use crate::input::Input;
-use crate::material::Material;
-use crate::movement::Movement;
 use crate::per_frame_data;
 use crate::physical_device::PhysicalDeviceAndScore;
 use crate::samplers;
-use crate::query_pool_statistics::QueryPoolStatistics;
-use crate::shader_compiler;
-use crate::utils::index_to_offset;
-use crate::utils::offset_to_index;
-use crate::terrain;
-use winit::event::MouseButton;
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::collections::HashSet;
-use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::OnceLock;
-use std::time::Duration;
 use std::time::Instant;
-use std::fmt::Write;
-use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::KeyCode;
-use winit::raw_window_handle::HasDisplayHandle;
 use winit::window::Window;
 
 use crate::swapchain;
 use crate::pipeline;
-use crate::skybox;
-use crate::buffer;
 use crate::instance;
 use crate::physical_device;
 use crate::device;
 use crate::debug;
 use crate::others;
 use crate::per_frame_data::PerFrameData;
-use crate::render_targets_data::RenderTargetsData;
 
 pub type GraphicsContext = InnerGraphicsContext;
 
@@ -278,7 +239,7 @@ impl InnerGraphicsContext {
         let recompilation_context = pipeline::PipelineCompilationContext {
             device: device.clone(),
             debug_marker: debug_marker.clone(),
-            main_pipeline_layout: main_pipeline_layout.clone(),
+            main_pipeline_layout,
         };
 
         let settings = context_settings.pipeline_settings;
@@ -384,7 +345,7 @@ impl InnerGraphicsContext {
 }
 
 impl InnerGraphicsContext {
-    pub unsafe fn destroy(mut self) {
+    pub unsafe fn destroy(self) {
         self.device.device_wait_idle().unwrap();
 
         let mut allocator = self.allocator.lock().unwrap();
@@ -502,7 +463,7 @@ impl InnerGraphicsContext {
             // recreate swapchain (pass in old swapchain as well) 
             let (new_swapchain_loader, new_swapchain, new_swapchain_images, new_swapchain_image_views, new_swapchain_format) = swapchain::create_swapchain(
                 &self.instance,
-                &surface_loader,
+                surface_loader,
                 *surface_khr,
                 self.physical_device,
                 &self.device,
@@ -573,7 +534,7 @@ impl InnerGraphicsContext {
         let frame_in_flight_index = *frame_count % (self.frames_in_flight.len() as u64);
         let frame_in_flight_index = frame_in_flight_index as usize;
 
-        let per_frame_data = self.frames_in_flight[frame_in_flight_index as usize].take().unwrap();
+        let per_frame_data = self.frames_in_flight[frame_in_flight_index ].take().unwrap();
         let present_complete_semaphore = per_frame_data.present_complete_semaphore.unwrap();
         let end_fence = per_frame_data.end_fence;
 
@@ -613,7 +574,7 @@ impl InnerGraphicsContext {
             *was_resized = false;
 
             // give it back, since we won't be rendering the frame
-            self.frames_in_flight[frame_in_flight_index as usize] = Some(per_frame_data);
+            self.frames_in_flight[frame_in_flight_index] = Some(per_frame_data);
 
             return None;
         }
@@ -682,7 +643,7 @@ impl InnerGraphicsContext {
         let frame_in_flight_index = *frame_count % (self.frames_in_flight.len() as u64);
         let frame_in_flight_index = frame_in_flight_index as usize;
 
-        let per_frame_data = self.frames_in_flight[frame_in_flight_index as usize].take().unwrap();
+        let per_frame_data = self.frames_in_flight[frame_in_flight_index ].take().unwrap();
         let end_fence = per_frame_data.end_fence;
 
         let pre_wait_for_fence = Instant::now();

@@ -64,7 +64,7 @@ impl SubBufferAllocator {
     // returns None if the pages are NOt free
     // returns a mutable reference to the pages otherwise
     fn try_get_contiguous_free_pages_mut(&mut self, start_page: usize, num_contiguous_pages_required: usize) -> Option<&mut [Page]> {
-        let end = (start_page+num_contiguous_pages_required);
+        let end = start_page+num_contiguous_pages_required;
         
         // can never be free if out of bounds
         if end > self.pages.len() {
@@ -108,7 +108,7 @@ impl SubBufferAllocator {
         assert!(new_byte_size != 0);
         
         // no-op
-        if (new_byte_size == allocation.byte_size) {
+        if new_byte_size == allocation.byte_size {
             return Some(allocation);
         }
         
@@ -159,7 +159,7 @@ impl SubBufferAllocator {
     pub fn total_internal_fragmentation(&self) -> usize {
         let num_pages_in_use = self.pages.iter().filter(|x| x.in_use).count();
         let total_page_bytes = num_pages_in_use * self.page_size;
-        return total_page_bytes - self.currently_allocated_bytes;
+        total_page_bytes - self.currently_allocated_bytes
     }
 
     pub fn stats(&self) -> SubBufferAllocatorStats {
@@ -175,7 +175,7 @@ impl SubBufferAllocator {
     pub fn free(&mut self, alloc: SubBufferAllocation) {
 
         // no need to check for bound because SubBufferAllocation MUST be valid and thus must be in valid range...        
-        let end = (alloc.start_page+alloc.page_count);
+        let end = alloc.start_page+alloc.page_count;
 
         let slice = &mut self.pages[(alloc.start_page)..end]; 
         

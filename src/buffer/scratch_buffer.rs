@@ -1,7 +1,7 @@
 
 use lye::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
-use crate::{buffer::{MIN_BUFFER_ALIGNMENT, create_buffer_with_location_with_flags_super, create_buffer_with_location_with_flags_temporary}, context::GraphicsContext};
+use crate::{buffer::create_buffer_with_location_with_flags_temporary, context::GraphicsContext};
 use super::{Buffer, create_buffer_gpu_with_flags_super};
 
 
@@ -164,7 +164,7 @@ impl ScratchBuffer {
 
     /// Returns the GPU buffer start address range of the written data  
     pub unsafe fn write_bytes(&mut self, bytes: &[u8]) -> WrittenBytes {
-        assert!(bytes.len() > 0);
+        assert!(!bytes.is_empty());
         assert!(bytes.len() + self.bytes_written < SCRATCH_BUFFER_SIZE, "scratch buffer overrun. bytes written already: {}    num bytes: {}", self.bytes_written, bytes.len());
         log::trace!("scratch buffer write. num bytes: {}, bytes written: {}", bytes.len(), self.bytes_written);
 
@@ -184,7 +184,7 @@ impl ScratchBuffer {
 
     /// Returns the GPU buffer start address range of the written data. This WILL be aligned to 16 bytes for now
     pub unsafe fn write_bytes_aligned(&mut self, bytes: &[u8]) -> WrittenBytes {
-        assert!(bytes.len() > 0);
+        assert!(!bytes.is_empty());
         assert!(bytes.len() + self.bytes_written < SCRATCH_BUFFER_SIZE, "scratch buffer overrun. bytes written already: {}    num bytes: {}", self.bytes_written, bytes.len());
         log::trace!("scratch buffer write aligned. num bytes: {}, bytes written: {}", bytes.len(), self.bytes_written);
 
@@ -203,8 +203,8 @@ impl ScratchBuffer {
         self.stats.largest_allocation_ever = self.stats.largest_allocation_ever.max(bytes.len());
         
         WrittenBytes {
-            buffer_device_address_start: self.base_address + prev as u64,
-            buffer_offset_start: prev as u64,
+            buffer_device_address_start: self.base_address + prev,
+            buffer_offset_start: prev,
         }
     }
 }

@@ -1,12 +1,10 @@
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex, RwLock, atomic::AtomicBool, mpsc::Receiver}, thread::JoinHandle};
 
 use lye::{vk};
-use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
-use gpu_allocator::vulkan::{Allocation, Allocator};
-use noise::NoiseFn;
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use bytemuck::{Pod, Zeroable, cast_slice};
+use gpu_allocator::vulkan::Allocator;
+use rayon::iter::ParallelIterator;
 
-use crate::{buffer::{self, SubBufferAllocation, SubBufferAllocator, SubBufferAllocatorStats}, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, context::GraphicsContext, terrain::{INDEX_STRIDE, VERTEX_STRIDE}};
+use crate::{buffer::{self, SubBufferAllocation, SubBufferAllocator, SubBufferAllocatorStats}, context::GraphicsContext, terrain::{INDEX_STRIDE, VERTEX_STRIDE}};
 
 pub struct PersistentChunkRenderer {
     vertex_buffer: buffer::Buffer,
@@ -60,8 +58,8 @@ impl PersistentChunkRenderer {
 
         // FIXME (HACK): we can only do this because the stride of normals is the same as the stride for position. ideally we would compute this in a separate sub-buffer allocator
         let vertex_buffers_allocation = self.sub_buffer_vertices_allocator.allocate(vertices.len() * VERTEX_STRIDE).unwrap();
-        buffer::write_with_scratch_buffer_safer(ctx, cmd, scratchy, cast_slice(&normals.as_slice()), &self.normals_buffer, vertex_buffers_allocation.start_byte_offset as u64);
-        buffer::write_with_scratch_buffer_safer(ctx, cmd, scratchy, cast_slice(&vertices.as_slice()), &self.vertex_buffer, vertex_buffers_allocation.start_byte_offset as u64);
+        buffer::write_with_scratch_buffer_safer(ctx, cmd, scratchy, cast_slice(normals.as_slice()), &self.normals_buffer, vertex_buffers_allocation.start_byte_offset as u64);
+        buffer::write_with_scratch_buffer_safer(ctx, cmd, scratchy, cast_slice(vertices.as_slice()), &self.vertex_buffer, vertex_buffers_allocation.start_byte_offset as u64);
 
         // the start byte offset MUST be aligned to the stride, otherwie our vertex_offset and first_index calculations start at unaligned bytes
         assert!(vertex_buffers_allocation.start_byte_offset.is_multiple_of(VERTEX_STRIDE));

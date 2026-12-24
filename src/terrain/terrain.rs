@@ -1,12 +1,11 @@
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex, RwLock, atomic::AtomicBool, mpsc::Receiver}, thread::JoinHandle};
+use std::collections::{HashMap, VecDeque};
 
 use lye::{vk};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
-use gpu_allocator::vulkan::{Allocation, Allocator};
-use noise::NoiseFn;
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use gpu_allocator::vulkan::Allocator;
+use rayon::iter::ParallelIterator;
 
-use crate::{buffer, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, context::GraphicsContext};
+use crate::{buffer, octree::{Node, Octree, OctreeDelta}, context::GraphicsContext};
 
 use super::*;
 
@@ -80,7 +79,7 @@ impl Terrain {
         let OctreeDelta { added, removed } = self.octree.compute(&[position]);
 
         for removed in removed {
-            self.chunks_to_remove.push(removed.clone());
+            self.chunks_to_remove.push(removed);
         }
         
         for added in added {
@@ -110,7 +109,7 @@ impl Terrain {
         let popped = if FORCE_ONE_CHUNK_PER_MULTI_CHUNK {
             if let Some(p) = self.generate_data_chunks_queue.pop_front() { vec![p] } else { Vec::new() }
         } else {
-            (0..NUM_MULTI_CHUNKS).into_iter().map(|_| self.generate_data_chunks_queue.pop_front()).flat_map(|x| x).collect::<Vec<_>>()
+            (0..NUM_MULTI_CHUNKS).into_iter().filter_map(|_| self.generate_data_chunks_queue.pop_front()).collect::<Vec<_>>()
         };
 
         if !popped.is_empty() {
@@ -134,7 +133,7 @@ impl Terrain {
             // possible that the chunk was already generated and this is a re-mesh
             // remove old chunk mesh and free it
             // TODO: add a removal queue just for instance keys
-            chunk.persistent_mesh_instance_key.take().map(|key| self.persistent_renderer.remove_instance(key)).map(|instance| self.persistent_renderer.free_instance(instance));
+            if let Some(instance) = chunk.persistent_mesh_instance_key.take().map(|key| self.persistent_renderer.remove_instance(key)) { self.persistent_renderer.free_instance(instance) }
             
             if let Some(mesh) = mesh {
                 let instance_key = self.persistent_renderer.add_instance(ctx, cmd, scratchy, mesh);
@@ -172,7 +171,7 @@ impl Terrain {
             };
 
             if node.leaf() {
-                leafs.push(node.clone());
+                leafs.push(*node);
             }
 
             aabb.collides_with_aabb(editing_aabb) || aabb.contains_aabb(editing_aabb)
@@ -181,8 +180,8 @@ impl Terrain {
         log::debug!("{}", leafs.len());
 
         for leaf in leafs {
-            if let Some(chunk) = self.chunks.get_mut(&leaf) {
-                if let Some(mut data) = chunk.data.take() {
+            if let Some(chunk) = self.chunks.get_mut(&leaf)
+                && let Some(mut data) = chunk.data.take() {
                     let chunk_position_scale = get_chunk_world_position_and_scale(&leaf);
 
                     for x in 0..CHUNK_SIZE_WITH_PADDING {
@@ -201,11 +200,10 @@ impl Terrain {
                     }
                     
                     self.chunks_requested += 1;
-                    if let Err(err) = self.async_mesher.meshing_request_tx.send(MeshingRequest { node: leaf, data: data }) {
+                    if let Err(err) = self.async_mesher.meshing_request_tx.send(MeshingRequest { node: leaf, data }) {
                         log::error!("send error: {err}");
                     }
                 }
-            }
         }
     }
 
@@ -226,7 +224,7 @@ unsafe fn try_readback_gpu_voxels(data: &mut PerFrameChunkGenerationData, async_
         // by now, the compute and copy should have finished
         let bytes = data.readback_voxel_buffer.allocation.mapped_slice().unwrap();
         let multi_chunk_densities = cast_slice::<u8, f32>(bytes);
-        assert_eq!(multi_chunk_densities.len(), MULTI_CHUNK_TEXTURE_VOLUME as usize); 
+        assert_eq!(multi_chunk_densities.len(), MULTI_CHUNK_TEXTURE_VOLUME); 
         let chunk_count = nodes.len();
         let copy = multi_chunk_densities.to_owned();
         let meshing_request_tx = async_mesher.meshing_request_tx.clone();

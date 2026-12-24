@@ -119,8 +119,6 @@ impl Octree {
                 None
             };
 
-            drop(node);
-
             if let Some(children) = children {
                 self.nodes.extend(children);
             }
@@ -151,14 +149,13 @@ impl Octree {
             let node = &self.nodes[i];
 
             let recurse = callback(node);
-            if recurse {
-                if let Some(base) = node.children() {
+            if recurse
+                && let Some(base) = node.children() {
                     let base = base.get();
                     for x in 0..8 {
                         checking.push(x + base);
                     }
                 }
-            }
         }
     }
 
