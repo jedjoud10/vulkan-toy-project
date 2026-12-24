@@ -2557,7 +2557,7 @@ dependencies = [
 [[package]]
 name = "shader-slang"
 version = "0.1.0"
-source = "git+https://github.com/FloatyMonkey/slang-rs.git#60767e4d5965cc8147623ff47d02af651f7ab761"
+source = "git+https://github.com/jedjoud10/slang-rs.git#f9c9eece467aa84f3be1aa1137426f59591095fc"
 dependencies = [
  "shader-slang-sys",
 ]
@@ -2565,7 +2565,7 @@ dependencies = [
 [[package]]
 name = "shader-slang-sys"
 version = "0.1.0"
-source = "git+https://github.com/FloatyMonkey/slang-rs.git#60767e4d5965cc8147623ff47d02af651f7ab761"
+source = "git+https://github.com/jedjoud10/slang-rs.git#f9c9eece467aa84f3be1aa1137426f59591095fc"
 dependencies = [
  "bindgen",
 ]

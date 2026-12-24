@@ -13,6 +13,9 @@ pub const NUM_MULTI_CHUNKS: usize = 64;
 pub const ENABLED: bool = true;
 pub const FORCE_ONE_CHUNK_PER_MULTI_CHUNK: bool = false;
 
+pub const OCTREE_DISTANCE_FACTOR: f32 = 2.0;
+pub const OCTREE_MIN_DETPH: u32 = 3;
+
 mod mesher;
 mod other;
 mod per_frame_data;

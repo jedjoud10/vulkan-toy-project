@@ -14,6 +14,7 @@ use crate::material::GpuMaterialInfo;
 use crate::model;
 use crate::ray_tracing;
 use crate::scene;
+use crate::statistics;
 use crate::texture_3d;
 use crate::query_pool_statistics;
 use crate::debug_text;
@@ -109,6 +110,8 @@ pub struct InternalApp {
     wireframe: bool,
     toggles_bitmask: u32,
     debug_text: debug_text::DebugText,
+
+    stats_tracker: statistics::StatisticsTracker,
 
     // other CPU stuff
     pub was_resized: bool,
@@ -250,7 +253,10 @@ impl InternalApp {
             was_resized: false,
             sun: vek::Vec3::new(1f32, 0.3f32,0.5f32).normalized(),
             debug_type: 0,
+
             // stats: query_pool_statistics::QueryPoolStatistics::new(),
+            stats_tracker: statistics::StatisticsTracker::new(),
+            
             args,
             wireframe: false,
             toggles_bitmask: 1u32 | 2u32,
@@ -502,10 +508,16 @@ impl InternalApp {
             }
         }
 
-        dbgtext_writeln!(&mut self.debug_text, "CPU delta: {:.2}ms", delta*1000f32);
-        dbgtext_writeln!(&mut self.debug_text, "CPU command buffer record duration: {:.2}ms", self.last_frame_cpu_cmd_record_duration.as_micros() as f32 / 1000.0f32);
-        dbgtext_writeln!(&mut self.debug_text, "CPU fence wait duration: {:.2}ms", wait_fence_duration.as_micros() as f32 / 1000.0f32);
-        dbgtext_writeln!(&mut self.debug_text, "CPU fence acquire swapchain duration: {:.2}ms", acquire_swapchain_duration.as_micros() as f32 / 1000.0f32);
+        let cpu_command_buffer_record_duration_ms = self.last_frame_cpu_cmd_record_duration.as_micros() as f32 / 1000.0f32;
+        let cpu_fence_wait_duration_ms = wait_fence_duration.as_micros() as f32 / 1000.0f32;
+        let cpu_acquire_swapchain_duration_ms = acquire_swapchain_duration.as_micros() as f32 / 1000.0f32;
+        
+        
+        dbgtext_writeln!(&mut self.debug_text, "Avg. CPU delta: {:.2}ms", delta*1000f32);
+        dbgtext_writeln!(&mut self.debug_text, "Avg. CPU command buffer record duration: {:.2}ms", self.stats_tracker.record("cpu-1", cpu_command_buffer_record_duration_ms));
+        dbgtext_writeln!(&mut self.debug_text, "Avg. CPU fence wait duration: {:.2}ms", self.stats_tracker.record("cpu-2", cpu_fence_wait_duration_ms));
+        dbgtext_writeln!(&mut self.debug_text, "Avg. CPU fence acquire swapchain duration: {:.2}ms", self.stats_tracker.record("cpu-3", cpu_acquire_swapchain_duration_ms));
+        
         dbgtext_writeln!(&mut self.debug_text, "largest scratch buffer allocation: {}", ByteSize::b(scratch_buffer.stats.largest_allocation_ever as u64).display());
         dbgtext_writeln!(&mut self.debug_text, "last-frame scratch buffer size: {}", ByteSize::b(scratch_buffer.stats.last_frame_allocation_size as u64).display());
 

@@ -150,6 +150,7 @@ pub unsafe fn create_texture(
             container: ctt::Container::Raw,
             mipmap: true,
             mipmap_filter: ctt::MipmapFilter::CatmullRom,
+            quality: ctt::Quality::UltraFast,
             ..Default::default()
         }).unwrap();
 

@@ -9,6 +9,7 @@ pub struct Octree {
     node_size: u32,
     nodes: Vec<Node>,
     old_nodes: HashSet<Node>,
+    settings: OctreeSettings,
 }
 
 // Position offsets for children nodes
@@ -23,17 +24,26 @@ pub const CHILDREN_OFFSETS: [vek::Vec3<u32>; 8] = [
     vek::Vec3::new(0, 1, 1),
 ];
 
+pub struct OctreeSettings {
+    pub distance_factor: f32,
+    pub min_depth: u32
+}
 
+impl Default for OctreeSettings {
+    fn default() -> Self {
+        Self { distance_factor: 2.5, min_depth: 2 }
+    }
+}
     
-fn check(target: vek::Vec3<f32>, node: &Node) -> bool {
-    node.center.as_::<f32>().distance(target) < 1.8 * node.size as f32
+fn check(target: vek::Vec3<f32>, settings: &OctreeSettings, node: &Node) -> bool {
+    node.center.as_::<f32>().distance(target) < settings.distance_factor * node.size as f32 || node.depth <= settings.min_depth
 }
 
 impl Octree {
     // Create an octree with a specified LOD size and node size
     // Max depth must be greater than 2
     // Node size must be greater than 1, and it must be a power of two
-    pub fn new(max_depth: u32, node_size: u32) -> Self {
+    pub fn new(max_depth: u32, node_size: u32, settings: OctreeSettings) -> Self {
         assert!(max_depth > 2);
         assert!(node_size.is_power_of_two() && node_size > 1);
 
@@ -42,6 +52,7 @@ impl Octree {
             node_size,
             nodes: Vec::default(),
             old_nodes: HashSet::default(),
+            settings,
         }
     }
 
@@ -73,7 +84,7 @@ impl Octree {
             // Check if we should split the node into multiple
             let split = targets
                 .iter()
-                .any(|target| check(*target, &*node));
+                .any(|target| check(*target, &self.settings, &*node));
 
             // Add the child nodes to check (this node became a parent node)
             let children = if split && node.depth < self.max_depth {

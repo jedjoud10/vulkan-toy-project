@@ -41,7 +41,7 @@ impl Terrain {
             chunks: Default::default(),
             destruction: Default::default(),
             chunks_to_remove: Vec::new(),
-            octree: Octree::new(8, super::CHUNK_SIZE as u32),
+            octree: Octree::new(8, super::CHUNK_SIZE as u32, OctreeSettings { distance_factor: OCTREE_DISTANCE_FACTOR, min_depth: OCTREE_MIN_DETPH }),
             persistent_renderer: PersistentChunkRenderer::new(ctx),
         }
     }

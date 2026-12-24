@@ -30,6 +30,7 @@ mod scene;
 mod terrain;
 mod model;
 mod context;
+mod statistics;
 
 use clap::Parser;
 use std::ops::ControlFlow;
