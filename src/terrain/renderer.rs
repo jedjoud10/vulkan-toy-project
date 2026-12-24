@@ -1,6 +1,6 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex, RwLock, atomic::AtomicBool, mpsc::Receiver}, thread::JoinHandle};
 
-use ash::{util::Align, vk};
+use lye::{vk};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::{Allocation, Allocator};
 use noise::NoiseFn;
@@ -188,7 +188,7 @@ impl PersistentChunkRenderer {
         ctx.device.cmd_draw_indexed_indirect(cmd, self.instances_buffer.buffer, 0, self.instances.len() as u32, size_of::<vk::DrawIndexedIndirectCommand>() as u32);
     }
 
-    pub unsafe fn destroy(self, acceleration_structure_device: &ash::khr::acceleration_structure::Device, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, acceleration_structure_device: &lye::khr::acceleration_structure::Device, device: &lye::Device, allocator: &mut Allocator) {
         self.index_buffer.destroy(device, allocator);
         self.normals_buffer.destroy(device, allocator);
         self.vertex_buffer.destroy(device, allocator);

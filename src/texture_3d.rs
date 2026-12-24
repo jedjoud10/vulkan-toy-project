@@ -1,4 +1,4 @@
-use ash::vk;
+use lye::vk;
 use bytemuck::cast_slice;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 use half::f16;
@@ -42,7 +42,7 @@ pub unsafe fn create_texture_3d(
         .flags(vk::ImageCreateFlags::empty())
         .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::HOST_TRANSFER_EXT)
         .queue_family_indices(&queue_family_indices)
-        .samples(vk::SampleCountFlags::TYPE_1)
+        .samples(vk::SampleCountFlagBits::TYPE_1)
         .array_layers(1);
 
     let image = device.create_image(&image_create_info, None).unwrap();
@@ -138,7 +138,7 @@ pub unsafe fn create_texture_3d(
     }
 }
 
-pub unsafe fn generate_write_cpu_sdf_to_image(host_image_copy_device: &mut &ash::ext::host_image_copy::Device, image: vk::Image, size: u32) {
+pub unsafe fn generate_write_cpu_sdf_to_image(host_image_copy_device: &mut &lye::ext::host_image_copy::Device, image: vk::Image, size: u32) {
     let image_subresource_layers = vk::ImageSubresourceLayers::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .mip_level(0)
@@ -350,7 +350,7 @@ pub fn generate_terrain_chunk_data2(offset: vek::Vec3<i32>, size: u32) -> Vec<f1
     texels
 }
 
-pub unsafe fn write_image_data_host_image_copy(host_image_copy_device: &mut &ash::ext::host_image_copy::Device, bytes: &[u8], image: vk::Image, size: u32) {
+pub unsafe fn write_image_data_host_image_copy(host_image_copy_device: &mut &lye::ext::host_image_copy::Device, bytes: &[u8], image: vk::Image, size: u32) {
     let image_subresource_layers = vk::ImageSubresourceLayers::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .mip_level(0)
@@ -434,7 +434,7 @@ pub struct Texture3D {
 }
 
 impl Texture3D {
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, allocator: &mut Allocator) {
         if let Some(mips) =  self.specific_mip_image_views {
             for mip in mips {
                 device.destroy_image_view(mip, None);

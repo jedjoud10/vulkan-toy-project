@@ -1,6 +1,6 @@
 use std::ffi::CStr;
 
-use ash::vk;
+use lye::vk;
 
 use crate::swapchain::SurfaceType;
 
@@ -14,7 +14,7 @@ pub struct PhysicalDeviceAndScore {
 // This checks the minimum requirements that we need to achieve to be able to render
 pub(super) unsafe fn get_physical_device_score(
     physical_device: vk::PhysicalDevice,
-    instance: &ash::Instance,
+    instance: &lye::Instance,
     surface_data: &Option<SurfaceType>,
 ) -> Option<PhysicalDeviceAndScore> {
     let properties = instance.get_physical_device_properties(physical_device);

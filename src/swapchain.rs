@@ -1,20 +1,20 @@
-use ash::vk;
+use lye::vk;
 
 pub const SWAPCHAIN_IMAGES: usize = 3;
 
-pub type SurfaceType = (ash::khr::surface::Instance, vk::SurfaceKHR);
+pub type SurfaceType = (lye::khr::surface::Instance, vk::SurfaceKHR);
 
 pub unsafe fn create_swapchain(
-    instance: &ash::Instance,
-    surface_loader: &ash::khr::surface::Instance,
+    instance: &lye::Instance,
+    surface_loader: &lye::khr::surface::Instance,
     surface_khr: vk::SurfaceKHR,
     physical_device: vk::PhysicalDevice,
-    device: &ash::Device,
+    device: &lye::Device,
     extent: vk::Extent2D,
-    binder: &Option<ash::ext::debug_utils::Device>,
+    binder: &Option<lye::ext::debug_utils::Device>,
     last_swapchain: Option<vk::SwapchainKHR>,
 ) -> (
-    ash::khr::swapchain::Device,
+    lye::khr::swapchain::Device,
     vk::SwapchainKHR,
     Vec<vk::Image>,
     Vec<vk::ImageView>,
@@ -71,15 +71,15 @@ pub unsafe fn create_swapchain(
         .image_color_space(swapchain_format.color_space)
         .image_extent(extent)
         .image_array_layers(1)
-        .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
-        .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
+        .pre_transform(vk::SurfaceTransformFlagBitsKHR::IDENTITY)
+        .composite_alpha(vk::CompositeAlphaFlagBitsKHR::OPAQUE)
         .image_usage(usage)
         .clipped(true)
         .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
         .old_swapchain(last_swapchain.unwrap_or(vk::SwapchainKHR::null()))
         .present_mode(vk::PresentModeKHR::IMMEDIATE);
 
-    let swapchain_loader = ash::khr::swapchain::Device::new(instance, device);
+    let swapchain_loader = lye::khr::swapchain::Device::load(instance, device);
     let swapchain = swapchain_loader
         .create_swapchain(&swapchain_create_info, None)
         .unwrap();
@@ -114,13 +114,13 @@ pub unsafe fn create_swapchain(
 
 
 pub unsafe fn create_swapchain_device_find_format(
-    instance: &ash::Instance,
-    surface_loader: &ash::khr::surface::Instance,
+    instance: &lye::Instance,
+    surface_loader: &lye::khr::surface::Instance,
     surface_khr: vk::SurfaceKHR,
     physical_device: vk::PhysicalDevice,
-    device: &ash::Device,
+    device: &lye::Device,
 ) -> (
-    ash::khr::swapchain::Device,
+    lye::khr::swapchain::Device,
     vk::Format,
 ) {    
     let present_modes: Vec<vk::PresentModeKHR> = surface_loader
@@ -166,7 +166,7 @@ pub unsafe fn create_swapchain_device_find_format(
     log::debug!("surface min image cnt: {}", test.min_image_count);
     log::debug!("surface max image cnt: {}", test.max_image_count);
     
-    let swapchain_loader = ash::khr::swapchain::Device::new(instance, device);
+    let swapchain_loader = lye::khr::swapchain::Device::load(instance, device);
     
     (swapchain_loader, swapchain_format.format)
 }

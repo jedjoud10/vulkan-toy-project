@@ -1,4 +1,4 @@
-use ash::vk;
+use lye::vk;
 use gpu_allocator::vulkan::Allocation;
 
 use crate::{debug::DebugMarker, context::GraphicsContext};
@@ -212,7 +212,7 @@ impl RenderTargetsData {
         */
     }
     
-    pub unsafe fn destroy_rt_images_and_image_views(&mut self, device: &ash::Device, allocator: &mut gpu_allocator::vulkan::Allocator) {
+    pub unsafe fn destroy_rt_images_and_image_views(&mut self, device: &lye::Device, allocator: &mut gpu_allocator::vulkan::Allocator) {
         device.destroy_image_view(self.rendered_image_view, None);
         device.destroy_image_view(self.entire_bloom_image_view, None);
         device.destroy_image_view(self.rendered_depth_image_image_view, None);
@@ -245,7 +245,7 @@ impl RenderTargetsData {
 
 
 unsafe fn create_image(
-    device: &ash::Device,
+    device: &lye::Device,
     format: vk::Format,
     allocator: &mut gpu_allocator::vulkan::Allocator,
     queue_family_index: u32,
@@ -269,7 +269,7 @@ unsafe fn create_image(
         .mip_levels(mip_levels.unwrap_or(1))
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .usage(usage)
-        .samples(vk::SampleCountFlags::TYPE_1)
+        .samples(vk::SampleCountFlagBits::TYPE_1)
         .queue_family_indices(&queue_family_indices)
         .tiling(vk::ImageTiling::OPTIMAL)
         .array_layers(1);

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use std::fmt::Write;
-use ash::vk;
+use lye::vk;
 
 pub const BUFFER_SIZE: usize = 32;
 

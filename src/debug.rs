@@ -1,4 +1,4 @@
-use ash::vk::{self};
+use lye::vk::{self};
 use std::{ffi::{CStr, CString, c_void}, str::FromStr};
 
 pub unsafe fn create_debug_messenger_create_info() -> vk::DebugUtilsMessengerCreateInfoEXT<'static>
@@ -17,7 +17,7 @@ pub unsafe fn create_debug_messenger_create_info() -> vk::DebugUtilsMessengerCre
         .pfn_user_callback(Some(debug_callback))
 }
 
-pub unsafe fn set_object_name<T: ash::vk::Handle, S: AsRef<str>>(obj: T, debug_marker: &DebugMarker, name: S) {
+pub unsafe fn set_object_name<T: lye::vk::Handle, S: AsRef<str>>(obj: T, debug_marker: &DebugMarker, name: S) {
     if let Some(debug_marker) = debug_marker {
         let string = CString::from_str(name.as_ref()).unwrap();
 
@@ -29,15 +29,15 @@ pub unsafe fn set_object_name<T: ash::vk::Handle, S: AsRef<str>>(obj: T, debug_m
 }
 
 pub unsafe fn create_debug_messenger(
-    entry: &ash::Entry,
-    instance: &ash::Instance,
+    entry: &lye::Entry,
+    instance: &lye::Instance,
     debug_stuff: bool,
 ) -> Option<(
-    ash::ext::debug_utils::Instance,
-    ash::vk::DebugUtilsMessengerEXT,
+    lye::ext::debug_utils::Instance,
+    lye::vk::DebugUtilsMessengerEXT,
 )> {
     debug_stuff.then(|| {
-        let debug_utils = ash::ext::debug_utils::Instance::new(entry, instance);
+        let debug_utils = lye::ext::debug_utils::Instance::load(entry, instance);
         let messenger = debug_utils
             .create_debug_utils_messenger(&create_debug_messenger_create_info(), None)
             .unwrap();
@@ -45,22 +45,21 @@ pub unsafe fn create_debug_messenger(
     })
 }
 
-pub type DebugMarker = Option<ash::ext::debug_utils::Device>;
+pub type DebugMarker = Option<lye::ext::debug_utils::Device>;
 
 pub unsafe fn create_debug_marker(
-    instance: &ash::Instance,
-    device: &ash::Device,
-) -> ash::ext::debug_utils::Device {
-    ash::ext::debug_utils::Device::new(instance, device)
+    instance: &lye::Instance,
+    device: &lye::Device,
+) -> lye::ext::debug_utils::Device {
+    lye::ext::debug_utils::Device::load(instance, device)
 }
 
 pub unsafe extern "system" fn debug_callback(
-    message_severity: vk::DebugUtilsMessageSeverityFlagsEXT,
-    message_type: vk::DebugUtilsMessageTypeFlagsEXT,
-    p_callback_data: *const vk::DebugUtilsMessengerCallbackDataEXT,
-    _cvoid: *mut c_void,
+    message_severity: vk::DebugUtilsMessageSeverityFlagBitsEXT,
+    message_types: vk::DebugUtilsMessageTypeFlagsEXT,
+    callback_data: &vk::DebugUtilsMessengerCallbackDataEXT<'_>,
+    p_user_data: *mut std::ffi::c_void,
 ) -> u32 {
-    let callback_data = *p_callback_data;
     let message_id_number: i32 = callback_data.message_id_number;
 
     let message_id_name = if callback_data.p_message_id_name.is_null() {
@@ -83,7 +82,7 @@ pub unsafe extern "system" fn debug_callback(
     match message_severity.as_raw() {
         VERBOSE => log::debug!(
             "{:?} [{} ({})] : {}\n",
-            message_type,
+            message_types,
             message_id_name.to_str().unwrap(),
             &message_id_number.to_string(),
             message.to_str().unwrap(),
@@ -94,7 +93,7 @@ pub unsafe extern "system" fn debug_callback(
             } else {
                 log::info!(
                     "{:?} [{} ({})] : {}\n",
-                    message_type,
+                    message_types,
                     message_id_name.to_str().unwrap(),
                     &message_id_number.to_string(),
                     message.to_str().unwrap(),
@@ -103,14 +102,14 @@ pub unsafe extern "system" fn debug_callback(
         },
         WARNING => log::warn!(
             "{:?} [{} ({})] : {}\n",
-            message_type,
+            message_types,
             message_id_name.to_str().unwrap(),
             &message_id_number.to_string(),
             message.to_str().unwrap(),
         ),
         ERROR => log::error!(
             "{:?} [{} ({})] : {}\n",
-            message_type,
+            message_types,
             message_id_name.to_str().unwrap(),
             &message_id_number.to_string(),
             message.to_str().unwrap(),

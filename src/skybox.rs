@@ -1,4 +1,4 @@
-use ash::vk;
+use lye::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 
 use crate::context::GraphicsContext;
@@ -20,7 +20,7 @@ pub struct Skybox {
 }
 
 impl Skybox {
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, allocator: &mut Allocator) {
         device.destroy_image_view(self.skybox_image_view, None);
         device.destroy_image_view(self.skybox_array_image_view, None);
         device.destroy_image(self.skybox_image, None);
@@ -75,7 +75,7 @@ pub unsafe fn create_skybox(
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .flags(vk::ImageCreateFlags::CUBE_COMPATIBLE)
         .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::HOST_TRANSFER_EXT)
-        .samples(vk::SampleCountFlags::TYPE_1)
+        .samples(vk::SampleCountFlagBits::TYPE_1)
         .queue_family_indices(&queue_family_indices)
         .tiling(vk::ImageTiling::OPTIMAL)
         .array_layers(6);
@@ -106,7 +106,7 @@ pub unsafe fn create_skybox(
         .mip_levels(1)
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::HOST_TRANSFER_EXT)
-        .samples(vk::SampleCountFlags::TYPE_1)
+        .samples(vk::SampleCountFlagBits::TYPE_1)
         .queue_family_indices(&queue_family_indices)
         .tiling(vk::ImageTiling::OPTIMAL)
         .array_layers(1);
@@ -139,7 +139,7 @@ pub unsafe fn create_skybox(
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .flags(vk::ImageCreateFlags::CUBE_COMPATIBLE)
         .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::HOST_TRANSFER_EXT)
-        .samples(vk::SampleCountFlags::TYPE_1)
+        .samples(vk::SampleCountFlagBits::TYPE_1)
         .queue_family_indices(&queue_family_indices)
         .tiling(vk::ImageTiling::OPTIMAL)
         .array_layers(6);

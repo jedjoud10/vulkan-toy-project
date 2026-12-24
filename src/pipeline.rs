@@ -1,6 +1,6 @@
 use std::{collections::HashMap, ffi::CString, ops::{Deref, Index}, str::FromStr};
 
-use ash::vk;
+use lye::{TaggedStructure, vk};
 use bytemuck::{Pod, Zeroable};
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use smallvec::SmallVec;
@@ -74,7 +74,7 @@ impl Index<&'static str> for GenericComputePipeline {
 }
 
 impl GenericComputePipeline {
-    pub unsafe fn destroy(self, device: &ash::Device) {
+    pub unsafe fn destroy(self, device: &lye::Device) {
         for (_, single_entry_point_wrapper) in self.entry_points {
             device.destroy_pipeline(single_entry_point_wrapper.pipeline, None);
             log::info!("destroyed single entry point wrapper '{}' compute pipeline", single_entry_point_wrapper.debug_pipeline_name);
@@ -85,7 +85,7 @@ impl GenericComputePipeline {
 }
 
 impl GenericGraphicsPipeline {
-    pub unsafe fn destroy(self, device: &ash::Device) {
+    pub unsafe fn destroy(self, device: &lye::Device) {
         device.destroy_pipeline(self.pipeline, None);
         device.destroy_shader_module(self.module, None);
         
@@ -115,8 +115,8 @@ pub enum PipelineCreateType {
 
 pub unsafe fn create_generic_pipeline(
     raw: &[u32],
-    device: &ash::Device,
-    binder: &Option<ash::ext::debug_utils::Device>,
+    device: &lye::Device,
+    binder: &Option<lye::ext::debug_utils::Device>,
     pipeline_layout: vk::PipelineLayout,
     settings: &PipelineCreateSettings,
 ) -> GenericPipeline {
@@ -169,7 +169,7 @@ pub unsafe fn create_generic_pipeline(
     }
 }
 
-unsafe fn create_shader_module(raw: &[u32], device: &ash::Device, binder: &Option<ash::ext::debug_utils::Device>, name: &str) -> vk::ShaderModule {
+unsafe fn create_shader_module(raw: &[u32], device: &lye::Device, binder: &Option<lye::ext::debug_utils::Device>, name: &str) -> vk::ShaderModule {
     log::debug!("creating shader module for '{name}'");
     let shader_module_create_info = vk::ShaderModuleCreateInfo::default()
         .code(raw)
@@ -186,8 +186,8 @@ unsafe fn create_shader_module(raw: &[u32], device: &ash::Device, binder: &Optio
 const DYNAMIC_STATES: &[vk::DynamicState] = &[vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR, vk::DynamicState::POLYGON_MODE_EXT];
 
 pub unsafe fn create_graphics_pipeline_mesh_shader(
-    device: &ash::Device,
-    binder: &Option<ash::ext::debug_utils::Device>,
+    device: &lye::Device,
+    binder: &Option<lye::ext::debug_utils::Device>,
     shader_module: vk::ShaderModule,
     pipeline_layout: vk::PipelineLayout,
     name: &str,
@@ -197,20 +197,20 @@ pub unsafe fn create_graphics_pipeline_mesh_shader(
     let task_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
         .flags(vk::PipelineShaderStageCreateFlags::empty())
         .name(c"task_main")
-        .stage(vk::ShaderStageFlags::TASK_EXT)
+        .stage(vk::ShaderStageFlagBits::TASK_EXT)
         .module(shader_module);
 
 
     let mesh_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
         .flags(vk::PipelineShaderStageCreateFlags::empty())
         .name(c"mesh_main")
-        .stage(vk::ShaderStageFlags::MESH_EXT)
+        .stage(vk::ShaderStageFlagBits::MESH_EXT)
         .module(shader_module);
 
     let fragment_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
         .flags(vk::PipelineShaderStageCreateFlags::empty())
         .name(c"frag_main")
-        .stage(vk::ShaderStageFlags::FRAGMENT)
+        .stage(vk::ShaderStageFlagBits::FRAGMENT)
         .module(shader_module);
     let mut stages = SmallVec::<[vk::PipelineShaderStageCreateInfo; 3]>::from_slice(&[mesh_shader_stage_create_info, fragment_shader_stage_create_info]);
 
@@ -241,7 +241,7 @@ pub unsafe fn create_graphics_pipeline_mesh_shader(
     let multisample = vk::PipelineMultisampleStateCreateInfo::default()
         .alpha_to_coverage_enable(false)
         .alpha_to_one_enable(false)
-        .rasterization_samples(vk::SampleCountFlags::TYPE_1)
+        .rasterization_samples(vk::SampleCountFlagBits::TYPE_1)
         .sample_shading_enable(false);
     
     let attachment = vk::PipelineColorBlendAttachmentState::default()
@@ -272,7 +272,7 @@ pub unsafe fn create_graphics_pipeline_mesh_shader(
         .depth_stencil_state(&depth_stencil_state)
         .stages(&stages)
         .layout(pipeline_layout)
-        .push_next(&mut next);
+        .push(&mut next);
 
     let pipeline = device.create_graphics_pipelines(vk::PipelineCache::null(), &[graphics_pipeline_create_info], None).unwrap()[0];
     crate::debug::set_object_name(pipeline, binder, format!("'{name}' graphics pipeline"));
@@ -281,8 +281,8 @@ pub unsafe fn create_graphics_pipeline_mesh_shader(
 }
 
 pub unsafe fn create_graphics_pipeline(
-    device: &ash::Device,
-    binder: &Option<ash::ext::debug_utils::Device>,
+    device: &lye::Device,
+    binder: &Option<lye::ext::debug_utils::Device>,
     shader_module: vk::ShaderModule,
     pipeline_layout: vk::PipelineLayout,
     spec_constants_vert: &Option<Vec<u32>>,
@@ -297,7 +297,7 @@ pub unsafe fn create_graphics_pipeline(
     let vertex_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
         .flags(vk::PipelineShaderStageCreateFlags::empty())
         .name(c"vert_main")
-        .stage(vk::ShaderStageFlags::VERTEX)
+        .stage(vk::ShaderStageFlagBits::VERTEX)
         .module(shader_module)
         .specialization_info(&vertex_shader_stage_specialization_info);
 
@@ -308,7 +308,7 @@ pub unsafe fn create_graphics_pipeline(
     let fragment_shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
         .flags(vk::PipelineShaderStageCreateFlags::empty())
         .name(c"frag_main")
-        .stage(vk::ShaderStageFlags::FRAGMENT)
+        .stage(vk::ShaderStageFlagBits::FRAGMENT)
         .module(shader_module)
         .specialization_info(&fragment_shader_stage_specialization_info);
     let stages = [vertex_shader_stage_create_info, fragment_shader_stage_create_info];
@@ -339,7 +339,7 @@ pub unsafe fn create_graphics_pipeline(
     let multisample = vk::PipelineMultisampleStateCreateInfo::default()
         .alpha_to_coverage_enable(false)
         .alpha_to_one_enable(false)
-        .rasterization_samples(vk::SampleCountFlags::TYPE_1)
+        .rasterization_samples(vk::SampleCountFlagBits::TYPE_1)
         .sample_shading_enable(false);
     
     let attachment = vk::PipelineColorBlendAttachmentState::default()
@@ -374,7 +374,7 @@ pub unsafe fn create_graphics_pipeline(
         .depth_stencil_state(&depth_stencil_state)
         .stages(&stages)
         .layout(pipeline_layout)
-        .push_next(&mut next);
+        .push(&mut next);
 
     let pipeline = device.create_graphics_pipelines(vk::PipelineCache::null(), &[graphics_pipeline_create_info], None).unwrap()[0];
     crate::debug::set_object_name(pipeline, binder, format!("'{name}' graphics pipeline"));
@@ -383,8 +383,8 @@ pub unsafe fn create_graphics_pipeline(
 }
 
 pub unsafe fn create_single_entry_point_pipeline(
-    device: &ash::Device,
-    binder: &Option<ash::ext::debug_utils::Device>,
+    device: &lye::Device,
+    binder: &Option<lye::ext::debug_utils::Device>,
     compute_shader_module: vk::ShaderModule,
     entry_point_name: &'static str,
     pipeline_layout: vk::PipelineLayout,
@@ -401,7 +401,7 @@ pub unsafe fn create_single_entry_point_pipeline(
     let shader_stage_create_info = vk::PipelineShaderStageCreateInfo::default()
         .flags(vk::PipelineShaderStageCreateFlags::empty())
         .name(string.as_c_str())
-        .stage(vk::ShaderStageFlags::COMPUTE)
+        .stage(vk::ShaderStageFlagBits::COMPUTE)
         .specialization_info(&specialization_info)
         .module(compute_shader_module);
             
@@ -441,7 +441,7 @@ fn convert_spec_constants(spec_constants: &Option<Vec<u32>>) -> (Vec<u8>, Vec::<
     (data, specialization_entries)
 }
 
-pub unsafe fn create_bindless_pipeline_layout(device: &ash::Device, binder: &Option<ash::ext::debug_utils::Device>, descriptor_set_layout: vk::DescriptorSetLayout) -> vk::PipelineLayout {
+pub unsafe fn create_bindless_pipeline_layout(device: &lye::Device, binder: &Option<lye::ext::debug_utils::Device>, descriptor_set_layout: vk::DescriptorSetLayout) -> vk::PipelineLayout {
     let push_constant_range = vk::PushConstantRange::default()
         .offset(0)
         .size(128u32)
@@ -466,8 +466,8 @@ pub unsafe fn create_bindless_pipeline_layout(device: &ash::Device, binder: &Opt
 
 
 pub struct PipelineCompilationContext {
-    pub device: ash::Device,
-    pub debug_marker: Option<ash::ext::debug_utils::Device>,
+    pub device: lye::Device,
+    pub debug_marker: Option<lye::ext::debug_utils::Device>,
     pub main_pipeline_layout: vk::PipelineLayout,
 }
 
@@ -508,7 +508,7 @@ impl DedicatedPipelineRecompiler {
         }
     }
 
-    pub unsafe fn try_wait(&mut self, device: &ash::Device, graphics: &mut HashMap<&'static str, GenericGraphicsPipeline>, compute: &mut HashMap<&'static str, GenericComputePipeline>) {
+    pub unsafe fn try_wait(&mut self, device: &lye::Device, graphics: &mut HashMap<&'static str, GenericGraphicsPipeline>, compute: &mut HashMap<&'static str, GenericComputePipeline>) {
         if !self.recompiling {
             return;
         }

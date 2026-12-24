@@ -1,6 +1,6 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex, RwLock, atomic::AtomicBool, mpsc::Receiver}, thread::JoinHandle};
 
-use ash::{util::Align, vk};
+use lye::{vk};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::{Allocation, Allocator};
 use noise::NoiseFn;
@@ -37,7 +37,7 @@ impl PerFrameChunkGenerationData {
         }
     }
 
-    pub unsafe fn destroy(self, device: &ash::Device, cmd_pool: vk::CommandPool, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut Allocator) {
         self.readback_voxel_image.destroy(device, allocator);
         self.readback_voxel_buffer.destroy(device, allocator);
         self.multi_chunk_buffer.destroy(device, allocator);

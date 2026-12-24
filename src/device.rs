@@ -1,10 +1,9 @@
 
 use std::{ffi::c_void, marker::PhantomData};
 
-use ash::vk::{self, Bool32, ExtendsDeviceCreateInfo, ExtendsPhysicalDeviceFeatures2, StructureType, TaggedStructure};
+use lye::vk::{self, Bool32, StructureType, TaggedStructure};
 
 use crate::others;
-use crate::physical_device_vulkan_14_features::*;
 use crate::swapchain::SurfaceType;
 use vk::*;
 
@@ -65,14 +64,25 @@ macro_rules! impl_extended_feature {
 
                 )*
             }
+
+            fn extend_physical_device_features_2<'pdf2i, 's: 'pdf2i>(&'s mut self, features: &mut vk::PhysicalDeviceFeatures2<'pdf2i>)  {
+                *features = features.push(self);
+            }
+
+            fn extend_device_create_info<'dcii, 's: 'dcii>(&'s mut self, device_create_info: &mut vk::DeviceCreateInfo<'dcii>)  {
+                *device_create_info = device_create_info.push(self);
+            }
         }
     };
 }
 
-pub trait ExtendedFeature: ExtendsDeviceCreateInfo + ExtendsPhysicalDeviceFeatures2 {
+pub trait ExtendedFeature: for<'a> Extends<vk::PhysicalDeviceFeatures2<'a>> {
     fn clone(&self) -> Box<dyn ExtendedFeature>;
     fn check_required(&self) -> bool;
     fn check_niceties(&self);
+    fn extend_physical_device_features_2<'pdf2i, 's: 'pdf2i>(&'s mut self, features: &mut vk::PhysicalDeviceFeatures2<'pdf2i>) {}
+    fn extend_device_create_info<'dcii, 's: 'dcii>(&'s mut self, device_create_info: &mut vk::DeviceCreateInfo<'dcii>) {}
+    
 }
 
 // robustness?
@@ -96,7 +106,7 @@ pub struct Intermediates {
     pub features: Vec<Box<dyn ExtendedFeature>>,
 }
 
-pub unsafe fn get_physical_device_features_and_check(instance: &ash::Instance, physical_device: vk::PhysicalDevice) -> Option<Intermediates> {
+pub unsafe fn get_physical_device_features_and_check(instance: &lye::Instance, physical_device: vk::PhysicalDevice) -> Option<Intermediates> {
     let mut physical_device_features = vk::PhysicalDeviceFeatures2::default();
     
     let mut features = Vec::<Box<dyn ExtendedFeature>>::new();
@@ -118,9 +128,8 @@ pub unsafe fn get_physical_device_features_and_check(instance: &ash::Instance, p
 
     features.push(Box::new(PhysicalDeviceRobustness2FeaturesEXT::default()));
 
-
     for feature in features.iter_mut() {
-        physical_device_features = physical_device_features.push_next(feature.as_mut());
+        feature.extend_physical_device_features_2(&mut physical_device_features);
     }
 
     instance.get_physical_device_features2(physical_device, &mut physical_device_features);
@@ -152,11 +161,11 @@ pub unsafe fn get_physical_device_features_and_check(instance: &ash::Instance, p
 }
 
 pub unsafe fn create_device_and_queue(
-    instance: &ash::Instance,
+    instance: &lye::Instance,
     physical_device: vk::PhysicalDevice,
     surface_data: &Option<SurfaceType>,
     intermediates: Intermediates,
-) -> (ash::Device, u32, vk::Queue) {
+) -> (lye::Device, u32, vk::Queue) {
     let queue_family_properties =
         instance.get_physical_device_queue_family_properties(physical_device);
     let queue_family_index = others::find_appropriate_queue_family_index(
@@ -184,32 +193,32 @@ pub unsafe fn create_device_and_queue(
 
     let mut device_extension_names = vec![        
         // host / device
-        ash::ext::host_query_reset::NAME,
-        ash::ext::host_image_copy::NAME,
-        ash::khr::buffer_device_address::NAME,
-        ash::khr::timeline_semaphore::NAME,
-        ash::khr::deferred_host_operations::NAME,
+        lye::ext::host_query_reset::NAME,
+        lye::ext::host_image_copy::NAME,
+        lye::khr::buffer_device_address::NAME,
+        lye::khr::timeline_semaphore::NAME,
+        lye::khr::deferred_host_operations::NAME,
 
         // extra shader / pipeline extensions
-        ash::khr::dynamic_rendering::NAME,
-        ash::ext::mesh_shader::NAME,
-        ash::khr::shader_float16_int8::NAME,
-        ash::khr::shader_atomic_int64::NAME,
-        ash::khr::shader_clock::NAME,
-        ash::ext::shader_image_atomic_int64::NAME,
-        ash::ext::shader_atomic_float::NAME,
-        ash::khr::shader_draw_parameters::NAME,
-        ash::ext::extended_dynamic_state3::NAME,
+        lye::khr::dynamic_rendering::NAME,
+        lye::ext::mesh_shader::NAME,
+        lye::khr::shader_float16_int8::NAME,
+        lye::khr::shader_atomic_int64::NAME,
+        lye::khr::shader_clock::NAME,
+        lye::ext::shader_image_atomic_int64::NAME,
+        lye::ext::shader_atomic_float::NAME,
+        lye::khr::shader_draw_parameters::NAME,
+        lye::ext::extended_dynamic_state3::NAME,
         c"VK_KHR_compute_shader_derivatives",         // TODO: remove when ash vk1.4
 
         // ray tracing extensions
-        ash::khr::ray_tracing_position_fetch::NAME,
-        ash::khr::acceleration_structure::NAME,
-        ash::khr::ray_query::NAME,
+        lye::khr::ray_tracing_position_fetch::NAME,
+        lye::khr::acceleration_structure::NAME,
+        lye::khr::ray_query::NAME,
     ];
 
     if surface_data.is_some() { 
-        device_extension_names.push(ash::khr::swapchain::NAME);
+        device_extension_names.push(lye::khr::swapchain::NAME);
     }
 
     let device_extension_names_ptrs = device_extension_names
@@ -225,7 +234,7 @@ pub unsafe fn create_device_and_queue(
     
     let mut cloned = intermediates.features.into_iter().map(|x| x.clone()).collect::<Vec<_>>();
     for feature in cloned.iter_mut() {
-        device_create_info = device_create_info.push_next(feature.as_mut());
+        feature.extend_device_create_info(&mut device_create_info);
     }
 
     let device = instance

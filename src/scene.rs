@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use ash::vk;
+use lye::vk;
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use half::f16;
 use rand::{RngExt, SeedableRng};
@@ -384,7 +384,7 @@ impl Scene {
         self.primitive_flat_list.len() - 1
     }
 
-    pub unsafe fn destroy(self, device: &ash::Device, acceleration_structure_device: &ash::khr::acceleration_structure::Device, mut allocator: &mut gpu_allocator::vulkan::Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, acceleration_structure_device: &lye::khr::acceleration_structure::Device, mut allocator: &mut gpu_allocator::vulkan::Allocator) {
         todo!()
         /*
         for chunk in self.chunks {

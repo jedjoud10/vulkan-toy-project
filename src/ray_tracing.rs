@@ -1,6 +1,6 @@
 use std::ptr::slice_from_raw_parts;
 
-use ash::vk;
+use lye::vk;
 use bytemuck::{Pod, Zeroable, cast_slice};
 use gpu_allocator::vulkan::Allocator;
 use crate::{buffer, context::GraphicsContext};
@@ -21,7 +21,7 @@ pub struct AccelerationStructureData {
 }
 
 impl AccelerationStructureData {
-    pub unsafe fn destroy(self, acceleration_structure_device: &ash::khr::acceleration_structure::Device, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, acceleration_structure_device: &lye::khr::acceleration_structure::Device, device: &lye::Device, allocator: &mut Allocator) {
         acceleration_structure_device.destroy_acceleration_structure(self.acceleration_structure, None);
         self.scratch_buffer.destroy(device, allocator);
         self.backing_buffer.destroy(device, allocator);            
@@ -100,7 +100,7 @@ pub unsafe fn rebuild_blas(
         .primitive_offset(0)
         .transform_offset(0);
     let tmp2 = &[tmp];
-    let build_range_infos: &[&[vk::AccelerationStructureBuildRangeInfoKHR]] = &[tmp2];
+    let build_range_infos: &[Option<&[vk::AccelerationStructureBuildRangeInfoKHR]>] = &[Some(tmp2)];
 
     acceleration_structure_build_geometry_info.scratch_data = vk::DeviceOrHostAddressKHR { device_address: blas.scratch_buffer.address };
     acceleration_structure_build_geometry_info.dst_acceleration_structure = blas.acceleration_structure;
@@ -212,7 +212,7 @@ pub unsafe fn create_blas(
 
     let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
 
-    ctx.acceleration_structure_device.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &acceleration_structure_build_geometry_info, &max_primitive_counts, &mut sizes);
+    ctx.acceleration_structure_device.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &acceleration_structure_build_geometry_info, Some(&max_primitive_counts), &mut sizes);
     
 
     let backing_buffer = buffer::create_buffer_gpu_with_flags_super(ctx, sizes.acceleration_structure_size as usize, "AS backing buffer", vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR);
@@ -231,7 +231,7 @@ pub unsafe fn create_blas(
         .primitive_offset(0)
         .transform_offset(0);
     let tmp2 = &[tmp];
-    let build_range_infos: &[&[vk::AccelerationStructureBuildRangeInfoKHR]] = &[tmp2];
+    let build_range_infos: &[Option<&[vk::AccelerationStructureBuildRangeInfoKHR]>] = &[Some(tmp2)];
 
     acceleration_structure_build_geometry_info.scratch_data = vk::DeviceOrHostAddressKHR { device_address: scratch_buffer.address };
     acceleration_structure_build_geometry_info.dst_acceleration_structure = acceleration_structure;
@@ -249,14 +249,15 @@ pub unsafe fn create_blas(
 }
 
 pub fn instantiate_blas(rotation: vek::Quaternion<f32>, position: vek::Vec3<f32>, scale: vek::Vec3<f32>, data: &AccelerationStructureData, instance_index_low_24: u32, mask: u8) -> vk::AccelerationStructureInstanceKHR {
-    let transform = vk::TransformMatrixKHR { matrix: to_3x4_mat(calculate_matrix(rotation, position, scale)) };
+    let transform = vk::TransformMatrixKHR { matrix: to_3x4_mat2(calculate_matrix(rotation, position, scale)) };
 
-    vk::AccelerationStructureInstanceKHR {
-        transform,
-        instance_custom_index_and_mask: vk::Packed24_8::new(instance_index_low_24, mask),
-        instance_shader_binding_table_record_offset_and_flags: vk::Packed24_8::new(0, vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE.as_raw() as u8),
-        acceleration_structure_reference: vk::AccelerationStructureReferenceKHR { device_handle: data.acceleration_structure_address, },
-    }
+    vk::AccelerationStructureInstanceKHR::default()
+        .transform(transform)
+        .instance_custom_index(instance_index_low_24)
+        .mask(mask as u32)
+        .instance_shader_binding_table_record_offset(0)
+        .flags(vk::GeometryInstanceFlagsKHR::FORCE_OPAQUE.as_raw() as u32)
+        .acceleration_structure_reference(data.acceleration_structure_address)
 }
 
 pub fn calculate_matrix(rotation: vek::Quaternion<f32>, position: vek::Vec3<f32>, scale: vek::Vec3<f32>) -> vek::Mat4::<f32> {
@@ -269,13 +270,18 @@ pub fn to_3x4_mat(matrix: vek::Mat4::<f32>) -> [f32; 12] {
     matrix
 }
 
+pub fn to_3x4_mat2(matrix: vek::Mat4::<f32>) -> [[f32; 4]; 3] {
+    let row_arrays = &matrix.into_row_arrays();
+    [row_arrays[0], row_arrays[1], row_arrays[2]]
+}
+
 pub struct TopLevelAccelerationStructure {
     pub data: AccelerationStructureData,
     
 }
 
 impl TopLevelAccelerationStructure {
-    pub unsafe fn destroy(self, acceleration_structure_device: &ash::khr::acceleration_structure::Device, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, acceleration_structure_device: &lye::khr::acceleration_structure::Device, device: &lye::Device, allocator: &mut Allocator) {
         self.data.destroy(acceleration_structure_device, device, allocator);
     }
 }
@@ -303,7 +309,7 @@ pub unsafe fn pre_create_tlas(
     let max_primitive_counts = [TLAS_MAX_INSTANCES];
 
     let mut sizes = vk::AccelerationStructureBuildSizesInfoKHR::default();
-    ctx.acceleration_structure_device.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &acceleration_structure_build_geometry_info, &max_primitive_counts, &mut sizes);
+    ctx.acceleration_structure_device.get_acceleration_structure_build_sizes(vk::AccelerationStructureBuildTypeKHR::DEVICE, &acceleration_structure_build_geometry_info, Some(&max_primitive_counts), &mut sizes);
 
     let backing_buffer = buffer::create_buffer_gpu_with_flags_super(ctx, sizes.acceleration_structure_size as usize, "TLAS backing buffer", vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR);
     let scratch_buffer = buffer::create_buffer_gpu_with_flags_super(ctx, sizes.build_scratch_size as usize, "TLAS scratch buffer", vk::BufferUsageFlags::empty());
@@ -382,7 +388,7 @@ pub unsafe fn rebuild_tlas(
         .primitive_offset(0)
         .transform_offset(0);
     let tmp2 = &[tmp];
-    let build_range_infos: &[&[vk::AccelerationStructureBuildRangeInfoKHR]] = &[tmp2];
+    let build_range_infos: &[Option<&[vk::AccelerationStructureBuildRangeInfoKHR]>] = &[Some(tmp2)];
 
     let backing_buffer_barrier = vk::BufferMemoryBarrier2::default()
         .buffer(tlas.data.backing_buffer.buffer)

@@ -1,4 +1,4 @@
-use ash::vk;
+use lye::vk;
 
 pub struct Samplers {
     pub linear_unclamped: vk::Sampler,
@@ -12,7 +12,7 @@ const ENABLE_ANISOTROPY: bool = false; // 16x anisotropy causes a massive perf-h
 const MAX_ANISOTROPY: f32 = 16f32;
 
 impl Samplers {
-    pub unsafe fn create_samplers(device: &ash::Device) -> Self {
+    pub unsafe fn create_samplers(device: &lye::Device) -> Self {
         let linear_unclamped_create_info = vk::SamplerCreateInfo::default()
             .address_mode_u(vk::SamplerAddressMode::REPEAT)
             .address_mode_v(vk::SamplerAddressMode::REPEAT)
@@ -59,7 +59,7 @@ impl Samplers {
         }
     }
 
-    pub unsafe fn destroy_samplers(self, device: &ash::Device) {
+    pub unsafe fn destroy_samplers(self, device: &lye::Device) {
         device.destroy_sampler(self.linear_unclamped, None);
         device.destroy_sampler(self.linear_clamped, None);
         device.destroy_sampler(self.nearest, None);

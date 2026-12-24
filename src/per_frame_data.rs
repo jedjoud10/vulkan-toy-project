@@ -1,6 +1,6 @@
 use std::{any::{Any, TypeId}, collections::HashMap};
 
-use ash::vk;
+use lye::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 use crate::{buffer, others, pipeline::{self, PerFrameUniformData}, query_pool_statistics, context::GraphicsContext, texture, texture_3d};
 
@@ -21,7 +21,7 @@ pub struct PerFrameData {
 
 impl PerFrameData {
     pub unsafe fn create_per_frame_data(
-        device: &ash::Device,
+        device: &lye::Device,
         allocator: &std::sync::Mutex<gpu_allocator::vulkan::Allocator>,
         descriptor_pool: vk::DescriptorPool,
         command_pool: vk::CommandPool,
@@ -71,7 +71,7 @@ impl PerFrameData {
         }
     }
     
-    pub unsafe fn destroy_everything(self, device: &ash::Device, cmd_pool: vk::CommandPool, allocator: &mut Allocator) {
+    pub unsafe fn destroy_everything(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut Allocator) {
         if let Some(sem) = self.present_complete_semaphore {
             device.destroy_semaphore(sem, None);
         } 

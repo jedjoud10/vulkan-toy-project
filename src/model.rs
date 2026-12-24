@@ -1,4 +1,4 @@
-use ash::vk;
+use lye::vk;
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::Allocator;
 
@@ -134,13 +134,11 @@ impl Model {
         let matrix = vek::Mat4::from(rotation).scaled_3d(scale).translated_3d(position);
         self.object_to_world = matrix;
 
-
-        let row_arrays = &matrix.into_row_arrays()[0..3];
-        let matrix: [f32; 12] = cast_slice::<[f32;4],f32>(row_arrays).try_into().unwrap();
+        let matrix = ray_tracing::to_3x4_mat2(matrix);
         self.instance.transform = vk::TransformMatrixKHR { matrix } 
     }
 
-    pub unsafe fn render(&self, cmd: vk::CommandBuffer, device: &ash::Device, pipeline_layout: vk::PipelineLayout) {
+    pub unsafe fn render(&self, cmd: vk::CommandBuffer, device: &lye::Device, pipeline_layout: vk::PipelineLayout) {
         #[derive(Clone, Copy, Pod, Zeroable)]
         #[repr(C)]
         struct PushConstant {
@@ -168,7 +166,7 @@ impl Model {
         device.cmd_draw_indexed(cmd, self.index_count as u32, 1, 0, 0, 0);
     }
 
-    pub unsafe fn render_instanced(&self, cmd: vk::CommandBuffer, device: &ash::Device, pipeline_layout: vk::PipelineLayout, instances: &[vek::Vec3<f32>], scratchy: &mut buffer::ScratchBuffer) {
+    pub unsafe fn render_instanced(&self, cmd: vk::CommandBuffer, device: &lye::Device, pipeline_layout: vk::PipelineLayout, instances: &[vek::Vec3<f32>], scratchy: &mut buffer::ScratchBuffer) {
         #[derive(Clone, Copy, Pod, Zeroable)]
         #[repr(C)]
         struct PushConstant {
@@ -198,7 +196,7 @@ impl Model {
         device.cmd_draw_indexed(cmd, self.index_count as u32, instances.len() as u32, 0, 0, 0);
     }
 
-    pub unsafe fn destroy(self, acceleration_structure_device: &ash::khr::acceleration_structure::Device, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, acceleration_structure_device: &lye::khr::acceleration_structure::Device, device: &lye::Device, allocator: &mut Allocator) {
         self.index_buffer.destroy(device, allocator);
         self.vertex_positions_buffer.destroy(device, allocator);
         self.vertex_normals_buffer.destroy(device, allocator);

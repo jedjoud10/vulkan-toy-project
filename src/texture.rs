@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use ash::vk;
+use lye::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 
 use crate::context::GraphicsContext;
@@ -20,7 +20,7 @@ impl Texture {
         }
     }
 
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, allocator: &mut Allocator) {
         device.destroy_image_view(self.image_view, None);
         device.destroy_image(self.image, None);
         allocator.free(self.allocation).unwrap();
@@ -93,7 +93,7 @@ pub unsafe fn create_texture(
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .flags(vk::ImageCreateFlags::empty())
         .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::HOST_TRANSFER_EXT)
-        .samples(vk::SampleCountFlags::TYPE_1)
+        .samples(vk::SampleCountFlagBits::TYPE_1)
         .queue_family_indices(&queue_family_indices)
         .tiling(vk::ImageTiling::OPTIMAL)
         .array_layers(1);

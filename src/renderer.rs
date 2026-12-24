@@ -1,4 +1,5 @@
-use ash::vk;
+use lye::TaggedStructure;
+use lye::vk;
 use bytemuck::Pod;
 use bytemuck::Zeroable;
 use bytemuck::bytes_of;
@@ -463,7 +464,7 @@ impl InternalApp {
             .descriptor_type(vk::DescriptorType::ACCELERATION_STRUCTURE_KHR)
             .dst_set(main_descriptor_set)
             .dst_binding(4)
-            .push_next(&mut acceleration_structure_write_tmp);
+            .push(&mut acceleration_structure_write_tmp);
 
         let device = &self.context.device;
         
@@ -517,7 +518,7 @@ impl InternalApp {
         dbgtext_writeln!(&mut self.debug_text, "Avg. CPU command buffer record duration: {:.2}ms", self.stats_tracker.record("cpu-1", cpu_command_buffer_record_duration_ms));
         dbgtext_writeln!(&mut self.debug_text, "Avg. CPU fence wait duration: {:.2}ms", self.stats_tracker.record("cpu-2", cpu_fence_wait_duration_ms));
         dbgtext_writeln!(&mut self.debug_text, "Avg. CPU fence acquire swapchain duration: {:.2}ms", self.stats_tracker.record("cpu-3", cpu_acquire_swapchain_duration_ms));
-        
+
         dbgtext_writeln!(&mut self.debug_text, "largest scratch buffer allocation: {}", ByteSize::b(scratch_buffer.stats.largest_allocation_ever as u64).display());
         dbgtext_writeln!(&mut self.debug_text, "last-frame scratch buffer size: {}", ByteSize::b(scratch_buffer.stats.last_frame_allocation_size as u64).display());
 
@@ -533,9 +534,9 @@ impl InternalApp {
         dbgtext_writeln!(&mut self.debug_text, "updating frustum: {}", self.movement.update_frustum);
 
         let report = self.context.allocator.lock().unwrap().generate_report();
-        let reserved_bytes = ByteSize::b(report.total_reserved_bytes).display().iec();
-        let allocated_bytes = ByteSize::b(report.total_reserved_bytes).display().iec();
-        dbgtext_writeln!(&mut self.debug_text, "reserved bytes: {}", reserved_bytes);
+        let capacity_bytes = ByteSize::b(report.total_capacity_bytes).display().iec();
+        let allocated_bytes = ByteSize::b(report.total_allocated_bytes).display().iec();
+        dbgtext_writeln!(&mut self.debug_text, "reserved bytes: {}", capacity_bytes);
         dbgtext_writeln!(&mut self.debug_text, "allocated bytes: {}", allocated_bytes);
 
         let terrain_stats = self.terrain.stats();
@@ -1047,7 +1048,7 @@ impl InternalApp {
             let group_count = self.scene.vxgi_texture.size.map(|x| (x / scaling_factor).div_ceil(4));
 
             let pc = [sdf_storage_images_start_index + mip_index, sdf_storage_images_start_index + mip_index + 1];
-            self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytes_of(&pc));
+            self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlagBits::ALL, 0, bytes_of(&pc));
 
             self.context.device.cmd_dispatch(cmd, group_count.w, group_count.h, group_count.d);
         }
@@ -1209,7 +1210,7 @@ impl InternalApp {
         self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_PASSTHROUGH_SPV]);
         self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
         let triangle_count = self.index_count / 3;
-        self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&triangle_count));
+        self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlagBits::ALL, 0, bytemuck::bytes_of(&triangle_count));
         self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  triangle_count.div_ceil(32), 1, 1);
         */
 
@@ -1247,7 +1248,7 @@ impl InternalApp {
                         chunk_offset,
                         lod,
                     };
-                    self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&pc));
+                    self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlagBits::ALL, 0, bytemuck::bytes_of(&pc));
                     self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  8, 8, 8);
                 }
             }

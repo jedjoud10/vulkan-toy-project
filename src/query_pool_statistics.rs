@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 use std::fmt::Write;
-use ash::vk;
+use lye::vk;
 
 use crate::per_frame_data;
 
@@ -72,7 +72,7 @@ impl QueryPoolStatistics {
         }
     }
 
-    pub unsafe fn import_data(&mut self, frames_in_flight: usize, frame_count: u64, device: &ash::Device, query_pool: vk::QueryPool, timestamp_period: f32) {
+    pub unsafe fn import_data(&mut self, frames_in_flight: usize, frame_count: u64, device: &lye::Device, query_pool: vk::QueryPool, timestamp_period: f32) {
         // wait for a few frames so that the queries get populated
         /*
         if frame_count <= per_frame_data::FRAMES_IN_FLIGHT as u64 {
@@ -109,7 +109,7 @@ impl QueryPoolStatistics {
 }
 
 pub unsafe fn create_query_pool(
-    device: &ash::Device
+    device: &lye::Device
 ) -> vk::QueryPool {
     let create_info = vk::QueryPoolCreateInfo::default()
         .query_type(vk::QueryType::TIMESTAMP)

@@ -1,18 +1,18 @@
 use std::ffi::{CStr, c_char};
 
-use ash::vk;
+use lye::{TaggedStructure, vk};
 use raw_window_handle::RawDisplayHandle;
 
 const DEBUG_INSTANCE_EXTENSIONS: &[&CStr] =
     &[
-        ash::ext::debug_utils::NAME,
-        ash::ext::validation_features::NAME,
+        lye::ext::debug_utils::NAME,
+        lye::ext::validation_features::NAME,
     ];
 
 
 const REQUIRED_INSTANCE_EXTENSIONS: &[&CStr] =
     &[
-        ash::khr::surface::NAME,
+        lye::khr::surface::NAME,
     ];
 
 const DEBUG_INSTANCE_VALIDATION_LAYERS: &[&CStr] = &[
@@ -20,10 +20,10 @@ const DEBUG_INSTANCE_VALIDATION_LAYERS: &[&CStr] = &[
 ];
 
 pub unsafe fn create_instance(
-    entry: &ash::Entry,
+    entry: &lye::Entry,
     raw_display_handle: Option<RawDisplayHandle>,
     debug_stuff: bool,
-) -> ash::Instance {
+) -> lye::Instance {
     let app_info = vk::ApplicationInfo::default()
         .application_name(c"Vulkan Experiments")
         .api_version(vk::API_VERSION_1_3)
@@ -34,7 +34,7 @@ pub unsafe fn create_instance(
     let mut extension_names_ptrs = Vec::new();
     
     if let Some(raw_display_handle) = raw_display_handle {
-        extension_names_ptrs.extend_from_slice(ash_window::enumerate_required_extensions(raw_display_handle).unwrap());
+        extension_names_ptrs.extend_from_slice(lye_window::enumerate_required_extensions(raw_display_handle).unwrap());
     }
 
     extension_names_ptrs.extend(REQUIRED_INSTANCE_EXTENSIONS.iter().map(|s| s.as_ptr()));
@@ -57,13 +57,13 @@ pub unsafe fn create_instance(
         ]);
     }
 
-    let mut validation_features = ash::vk::ValidationFeaturesEXT::default()
+    let mut validation_features = lye::vk::ValidationFeaturesEXT::default()
         .enabled_validation_features(&enabled_validation_features);
 
     let instance_create_info = vk::InstanceCreateInfo::default()
         .application_info(&app_info)
         .enabled_layer_names(&validation_ptrs)
         .enabled_extension_names(&extension_names_ptrs)
-        .push_next(&mut validation_features);
+        .push(&mut validation_features);
     entry.create_instance(&instance_create_info, None).unwrap()
 }

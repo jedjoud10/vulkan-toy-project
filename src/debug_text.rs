@@ -1,4 +1,4 @@
-use ash::vk;
+use lye::vk;
 use bytemuck::{Pod, Zeroable};
 use gpu_allocator::vulkan::Allocator;
 
@@ -19,7 +19,7 @@ impl DebugText {
         }
     }
     
-    pub unsafe fn update_debug_text(&mut self, device: &ash::Device, cmd: vk::CommandBuffer) {
+    pub unsafe fn update_debug_text(&mut self, device: &lye::Device, cmd: vk::CommandBuffer) {
         let bytes = convert_string_to_debug_text_bytes(&self.text);
         assert!(bytes.len() <= DEBUG_TEXT_BUFFER_SIZE_BYTES, "debug text buffer overrun");
 
@@ -28,7 +28,7 @@ impl DebugText {
         self.text.clear();
     }
     
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, allocator: &mut Allocator) {
         self.buffer.destroy(device, allocator);
     }
 }

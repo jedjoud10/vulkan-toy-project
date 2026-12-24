@@ -1,4 +1,4 @@
-use ash::vk;
+use lye::vk;
 use bytemuck::Pod;
 use bytemuck::Zeroable;
 use bytemuck::bytes_of;
@@ -88,10 +88,10 @@ impl Default for ContextSettings {
 
 pub struct SurfaceSwapchainContext {
     window: Arc<Window>,
-    surface_loader: ash::khr::surface::Instance,
+    surface_loader: lye::khr::surface::Instance,
     surface_khr: vk::SurfaceKHR,
     swapchain_format: vk::Format,
-    swapchain_loader: ash::khr::swapchain::Device,
+    swapchain_loader: lye::khr::swapchain::Device,
     swapchain: vk::SwapchainKHR,
     swapchain_images: Vec<vk::Image>,
     swapchain_image_views: Vec<vk::ImageView>,
@@ -134,27 +134,27 @@ pub struct SwapchainPresentInfo {
 // we don't want to clutter the entire app with lifetimes for each resource 
 // TODO: use allocation function callback to keep track of leaked Vulkan objects
 pub struct InnerGraphicsContext {
-    pub entry: ash::Entry,
-    pub device: ash::Device,
+    pub entry: lye::Entry,
+    pub device: lye::Device,
     pub pool: vk::CommandPool,
     pub queue: vk::Queue,
     pub queue_family_index: u32,
-    pub mesh_shader_device: ash::ext::mesh_shader::Device,
-    pub extended_dynamic_state3_device: ash::ext::extended_dynamic_state3::Device,
-    pub acceleration_structure_device: ash::khr::acceleration_structure::Device,
-    pub host_image_copy_device: ash::ext::host_image_copy::Device,
+    pub mesh_shader_device: lye::ext::mesh_shader::Device,
+    pub extended_dynamic_state3_device: lye::ext::extended_dynamic_state3::Device,
+    pub acceleration_structure_device: lye::khr::acceleration_structure::Device,
+    pub host_image_copy_device: lye::ext::host_image_copy::Device,
     
     pub allocator: Mutex<gpu_allocator::vulkan::Allocator>,
     pub main_descriptor_set_layout: vk::DescriptorSetLayout,
     pub main_pipeline_layout: vk::PipelineLayout,
     pub descriptor_pool: vk::DescriptorPool,
     
-    pub instance: ash::Instance,
+    pub instance: lye::Instance,
     pub physical_device: vk::PhysicalDevice,
     
     pub debug_marker: debug::DebugMarker,
     pub debug_messenger: Option<(
-        ash::ext::debug_utils::Instance,
+        lye::ext::debug_utils::Instance,
         vk::DebugUtilsMessengerEXT
     )>,
 
@@ -181,7 +181,7 @@ impl InnerGraphicsContext {
         surface_settings: Option<SurfaceSettings>,
         context_settings: ContextSettings
     ) -> Self {
-        let entry = ash::Entry::load().unwrap();
+        let entry = lye::Entry::load().unwrap();
 
         #[cfg(debug_assertions)]
         let running_cfg_debug_assertions = true;
@@ -241,10 +241,10 @@ impl InnerGraphicsContext {
         );
         log::info!("created device and fetched main queue");
 
-        let mesh_shader_device = ash::ext::mesh_shader::Device::new(&instance, &device);
-        let extended_dynamic_state3_device = ash::ext::extended_dynamic_state3::Device::new(&instance, &device);
-        let acceleration_structure_device = ash::khr::acceleration_structure::Device::new(&instance, &device);
-        let host_image_copy_device = ash::ext::host_image_copy::Device::new(&instance, &device);
+        let mesh_shader_device = lye::ext::mesh_shader::Device::load(&instance, &device);
+        let extended_dynamic_state3_device = lye::ext::extended_dynamic_state3::Device::load(&instance, &device);
+        let acceleration_structure_device = lye::khr::acceleration_structure::Device::load(&instance, &device);
+        let host_image_copy_device = lye::ext::host_image_copy::Device::load(&instance, &device);
 
         let debug_marker = debug_messenger.is_some().then(|| {
             let device = debug::create_debug_marker(&instance, &device);
@@ -257,11 +257,7 @@ impl InnerGraphicsContext {
                 instance: instance.clone(),
                 device: device.clone(),
                 physical_device,
-                debug_settings: gpu_allocator::AllocatorDebugSettings {
-                    log_leaks_on_shutdown: context_settings.log_alloc_leaks_on_shutdown,
-                    log_frees: false,
-                    ..Default::default()
-                },
+                debug_settings: gpu_allocator::AllocatorDebugSettings::default(),
                 buffer_device_address: true,
                 allocation_sizes: gpu_allocator::AllocationSizes::default(),
             })

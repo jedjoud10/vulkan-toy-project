@@ -1,6 +1,6 @@
 use std::{borrow::Cow, io::{BufRead, Read}};
 
-use ash::vk;
+use lye::vk;
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::{Allocation, Allocator};
 use image::{EncodableLayout, GenericImage, GenericImageView};
@@ -225,7 +225,7 @@ impl Material {
         }
     }
 
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, allocator: &mut Allocator) {
         self.tex1.destroy(device, allocator);
         self.tex2.destroy(device, allocator);
     }

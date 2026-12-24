@@ -1,6 +1,6 @@
 use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex, RwLock, atomic::AtomicBool, mpsc::Receiver}, thread::JoinHandle};
 
-use ash::{util::Align, vk};
+use lye::{vk};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::{Allocation, Allocator};
 use noise::NoiseFn;
@@ -147,7 +147,7 @@ impl Terrain {
         self.persistent_renderer.pre_render_barriers(ctx, cmd);
     }
     
-    pub unsafe fn destroy(self, acceleration_structure_device: &ash::khr::acceleration_structure::Device, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, acceleration_structure_device: &lye::khr::acceleration_structure::Device, device: &lye::Device, allocator: &mut Allocator) {
         self.persistent_renderer.destroy(acceleration_structure_device, device, allocator);
     }
     

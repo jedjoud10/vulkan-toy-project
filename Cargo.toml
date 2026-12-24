@@ -11,8 +11,9 @@ bytemuck = { version = "1.25.0", features = ["derive", "extern_crate_alloc"] }
 ash = "0.38.0"
 vek = { version = "0.17.1", features = ["bytemuck", "serde"]}
 raw-window-handle = "0.6.2"
-ash-window = "0.13.0"
-gpu-allocator = { version = "0.27.0", default-features = false, features = ["vulkan"] }
+lye = "0.1.0"
+lye-window = "0.1.0"
+gpu-allocator = { git = "https://github.com/friz64/gpu-allocator.git", default-features = false, features = ["vulkan", "std"] }
 env_logger = "0.11.10"
 log = "0.4.17"
 cfg-if = "1.0.0"

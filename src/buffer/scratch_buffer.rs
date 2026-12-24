@@ -1,5 +1,5 @@
 
-use ash::vk;
+use lye::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 use crate::{buffer::{MIN_BUFFER_ALIGNMENT, create_buffer_with_location_with_flags_super, create_buffer_with_location_with_flags_temporary}, context::GraphicsContext};
 use super::{Buffer, create_buffer_gpu_with_flags_super};
@@ -114,7 +114,7 @@ pub struct ScratchBuffer {
 
 impl ScratchBuffer {
     pub unsafe fn new(
-        device: &ash::Device,
+        device: &lye::Device,
         allocator: &std::sync::Mutex<gpu_allocator::vulkan::Allocator>,
         debug_marker: &crate::debug::DebugMarker,
     ) -> Self {
@@ -137,12 +137,12 @@ impl ScratchBuffer {
         }
     }
 
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, allocator: &mut Allocator) {
         allocator.free(self.allocation).unwrap();
         device.destroy_buffer(self.buffer, None);
     }
 
-    pub unsafe fn begin_of_cmd_recording(&mut self, queue_family_index: u32, device: &ash::Device, cmd: vk::CommandBuffer) {
+    pub unsafe fn begin_of_cmd_recording(&mut self, queue_family_index: u32, device: &lye::Device, cmd: vk::CommandBuffer) {
         self.stats.last_frame_allocation_size = self.bytes_written;
 
         self.bytes_written = 0;

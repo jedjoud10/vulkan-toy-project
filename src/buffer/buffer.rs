@@ -1,5 +1,5 @@
 
-use ash::vk;
+use lye::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 use crate::context::GraphicsContext;
 
@@ -9,7 +9,7 @@ use crate::context::GraphicsContext;
 pub const MIN_BUFFER_ALIGNMENT: u64 = 256;
 
 trait BufferCreationContext {
-    fn get_device(&self) -> ash::Device;
+    fn get_device(&self) -> lye::Device;
     fn get_allocator(&self) -> std::sync::Mutex<gpu_allocator::vulkan::Allocator>;
 }
 
@@ -21,7 +21,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub unsafe fn destroy(self, device: &ash::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(self, device: &lye::Device, allocator: &mut Allocator) {
         device.destroy_buffer(self.buffer, None);
         allocator.free(self.allocation).unwrap();
     }
@@ -40,7 +40,7 @@ impl Buffer {
 
 
 pub unsafe fn create_buffer_with_location_with_flags_temporary(
-    device: &ash::Device,
+    device: &lye::Device,
     allocator: &std::sync::Mutex<gpu_allocator::vulkan::Allocator>,
     debug_marker: &crate::debug::DebugMarker,
     size: usize,
@@ -264,7 +264,7 @@ pub unsafe fn write_to_buffer_with_offset(
     log::trace!("buffer write took {}μs", (end-start).as_micros());
 }
 
-pub unsafe fn create_staging_buffer(device: &ash::Device, allocator: &mut Allocator, bytes: &[u8]) -> (vk::Buffer, Allocation) {
+pub unsafe fn create_staging_buffer(device: &lye::Device, allocator: &mut Allocator, bytes: &[u8]) -> (vk::Buffer, Allocation) {
     log::trace!("created staging buffer for {}", bytesize::ByteSize::b(bytes.len() as u64).display().si());
     let staging_buffer_create_info = vk::BufferCreateInfo::default()
         .flags(vk::BufferCreateFlags::empty())

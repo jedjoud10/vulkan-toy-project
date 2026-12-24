@@ -1,5 +1,5 @@
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use ash::vk;
+use lye::{TaggedStructure, vk};
 use smallvec::SmallVec;
 
 use crate::{debug::DebugMarker, context::GraphicsContext, swapchain::SurfaceType};
@@ -15,7 +15,7 @@ pub const ACCELERATION_STRUCTURES_COUNT: u32 = 1;
 pub const MAX_DESCRIPTOR_SETS: u32 = 32;
 
 
-pub unsafe fn create_descriptor_pool_and_bindless_descriptor_set(device: &ash::Device, debug_marker: &DebugMarker) -> (vk::DescriptorPool, vk::DescriptorSetLayout) {
+pub unsafe fn create_descriptor_pool_and_bindless_descriptor_set(device: &lye::Device, debug_marker: &DebugMarker) -> (vk::DescriptorPool, vk::DescriptorSetLayout) {
     let images = vk::DescriptorPoolSize::default()
         .descriptor_count(STORAGE_IMAGE_COUNT*MAX_DESCRIPTOR_SETS)
         .ty(vk::DescriptorType::STORAGE_IMAGE);
@@ -82,7 +82,7 @@ pub unsafe fn create_descriptor_pool_and_bindless_descriptor_set(device: &ash::D
     let descriptor_set_layout_create_info = vk::DescriptorSetLayoutCreateInfo::default()
         .flags(vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL)
         .bindings(&bindings)
-        .push_next(&mut descriptor_set_layout_binding_flags_create_info);
+        .push(&mut descriptor_set_layout_binding_flags_create_info);
     let descriptor_set_layout = device
         .create_descriptor_set_layout(&descriptor_set_layout_create_info, None)
         .unwrap();
@@ -94,7 +94,7 @@ pub unsafe fn create_descriptor_pool_and_bindless_descriptor_set(device: &ash::D
 
 
 pub unsafe fn create_pipeline_stats_pool(
-    device: &ash::Device
+    device: &lye::Device
 ) -> vk::QueryPool {
     let create_info = vk::QueryPoolCreateInfo::default()
         .query_type(vk::QueryType::PIPELINE_STATISTICS)
@@ -130,20 +130,15 @@ pub unsafe fn find_appropriate_queue_family_index(
 }
 
 pub unsafe fn create_surface(
-    instance: &ash::Instance,
-    entry: &ash::Entry,
+    instance: &lye::Instance,
+    entry: &lye::Entry,
     window: &winit::window::Window,
-) -> (ash::khr::surface::Instance, vk::SurfaceKHR) {
-    let surface = ash_window::create_surface(
-        entry,
-        instance,
-        window.display_handle().unwrap().as_raw(),
-        window.window_handle().unwrap().as_raw(),
-        None,
-    )
-    .unwrap();
-    let surface_loader = ash::khr::surface::Instance::new(entry, instance);
-    (surface_loader, surface)
+) -> (lye::khr::surface::Instance, vk::SurfaceKHR) {
+    let factory = lye_window::SurfaceFactory::new(entry, instance, window.display_handle().unwrap().as_raw()).unwrap();
+    let surface_khr = factory.create_surface(window.window_handle().unwrap().as_raw(), None).unwrap();
+    let surface_loader = lye::khr::surface::Instance::load(entry, instance);
+    
+    (surface_loader, surface_khr)
 }
 
 pub unsafe fn begin_recording(ctx: &GraphicsContext) -> vk::CommandBuffer {
