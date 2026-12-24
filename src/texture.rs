@@ -3,7 +3,7 @@ use std::io::Read;
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 
-use crate::renderer::GraphicsContext;
+use crate::context::GraphicsContext;
 
 pub struct Texture {
     pub image: vk::Image,
@@ -27,20 +27,33 @@ impl Texture {
     }
 }
 
-pub enum TextureType {
-    Albedo,
-    Arm,
-    NormalMap,
+/*
+impl Drop for Texture {
+    fn drop(&mut self) {
+        todo!()
+
+        device.destroy_image_view(self.image_view, None);
+        device.destroy_image(self.image, None);
+        allocator.free(self.allocation).unwrap();
+    }
+}
+*/
+
+#[derive(Clone, Copy)]
+pub enum FormatType {
+    Rgba,
+    Rgb,
 }
 
 pub unsafe fn create_texture(
     ctx: &GraphicsContext,
     bytes: Option<&[u8]>,
     size: u32,
-    texture_type: TextureType,
+    texture_type: FormatType,
+    srgb: bool,
 ) -> Texture {
     log::debug!("creating texture ({size}x{size}) (from bytes: {})", bytes.is_some());
-    let GraphicsContext {
+    let crate::context::InnerGraphicsContext {
         device,
         queue_family_index,
         host_image_copy_device,
@@ -53,21 +66,16 @@ pub unsafe fn create_texture(
 
     let queue_family_indices = [*queue_family_index];
 
-    let format = match texture_type {
-        TextureType::Albedo => vk::Format::BC1_RGB_SRGB_BLOCK,
-        TextureType::Arm => vk::Format::BC1_RGB_UNORM_BLOCK,
-        TextureType::NormalMap => vk::Format::BC5_UNORM_BLOCK,
+    let (format, ctt_compressed_format) = match (texture_type, srgb) {
+        (FormatType::Rgba, true) => (vk::Format::BC7_SRGB_BLOCK, ctt::Format::BC7_UNORM_BLOCK),
+        (FormatType::Rgba, false) => (vk::Format::BC7_UNORM_BLOCK, ctt::Format::BC7_UNORM_BLOCK),
+        (FormatType::Rgb, true) => (vk::Format::BC1_RGB_SRGB_BLOCK, ctt::Format::BC1_RGB_UNORM_BLOCK),
+        (FormatType::Rgb, false) => (vk::Format::BC1_RGB_UNORM_BLOCK, ctt::Format::BC1_RGB_UNORM_BLOCK),
     };
 
-    let srgb = match texture_type {
-        TextureType::Albedo => true,
-        _ => false,
-    };
-
-    let ctt_compressed_format = match texture_type {
-        TextureType::Albedo => ctt::Format::BC1_RGBA_UNORM_BLOCK,
-        TextureType::Arm => ctt::Format::BC1_RGBA_UNORM_BLOCK,
-        TextureType::NormalMap => ctt::Format::BC5_UNORM_BLOCK,
+    let alpha = match texture_type {
+        FormatType::Rgba => true,
+        FormatType::Rgb => false,
     };
 
     let mip_levels = (size.ilog2() - 1).max(1);
@@ -130,6 +138,8 @@ pub unsafe fn create_texture(
             slice_stride: 0,
             format: ctt::Format::R8G8B8A8_UNORM,
             color_space: if srgb { ctt::ColorSpace::Srgb } else { ctt::ColorSpace::Linear },
+            
+            // TODO: wtf is wrong with alpha here?
             alpha: ctt::AlphaMode::Opaque,
         };
 
@@ -149,10 +159,11 @@ pub unsafe fn create_texture(
         };
 
         log::debug!("uploading {mip_levels} compressed mips using HIC");
-        for mip in 0..mip_levels {
+        let regions: Vec<vk::MemoryToImageCopyEXT> = mips.iter().take(mip_levels as usize).enumerate().map(|(mip, mip_surface)| {
+            let mip = mip as u32;
             let mip_size = size >> mip;
-            let mip_bytes = mips[mip as usize].data.as_slice();
-            
+            let mip_bytes = mip_surface.data.as_slice();
+
             let image_subresource_layers = vk::ImageSubresourceLayers::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
                 .mip_level(mip)
@@ -163,16 +174,17 @@ pub unsafe fn create_texture(
                 .host_pointer(mip_bytes.as_ptr() as *const _)
                 .image_extent(vk::Extent3D::default().height(mip_size).width(mip_size).depth(1))
                 .image_subresource(image_subresource_layers);
-            let regions = [region];
-            
-            let copy_memory_to_image_info = vk::CopyMemoryToImageInfoEXT::default()
-                .dst_image(image)
-                .dst_image_layout(vk::ImageLayout::GENERAL)
-                .flags(vk::HostImageCopyFlagsEXT::empty())
-                .regions(&regions);
-            
-            host_image_copy_device.copy_memory_to_image(&copy_memory_to_image_info).unwrap();
-        }
+        
+            region
+        }).collect::<Vec<_>>();
+
+        let copy_memory_to_image_info = vk::CopyMemoryToImageInfoEXT::default()
+            .dst_image(image)
+            .dst_image_layout(vk::ImageLayout::GENERAL)
+            .flags(vk::HostImageCopyFlagsEXT::empty())
+            .regions(&regions);
+        host_image_copy_device.copy_memory_to_image(&copy_memory_to_image_info).unwrap();
+        
     }
     
 

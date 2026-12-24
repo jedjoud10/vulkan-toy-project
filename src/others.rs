@@ -2,8 +2,10 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use ash::vk;
 use smallvec::SmallVec;
 
-use crate::{debug::DebugMarker, renderer::GraphicsContext};
+use crate::{debug::DebugMarker, context::GraphicsContext, swapchain::SurfaceType};
 
+// apparently on AMD this actually allocates backing memory? or something of the sorts
+// might need to modernize and use descriptor buffer and descriptor heaps instead...
 pub const STORAGE_IMAGE_COUNT: u32 = 26000;
 pub const STORAGE_BUFFER_COUNT: u32 = 160;
 pub const UNIFORM_BUFFER_COUNT: u32 = 60;
@@ -107,16 +109,18 @@ pub unsafe fn create_pipeline_stats_pool(
 pub unsafe fn find_appropriate_queue_family_index(
     physical_device: vk::PhysicalDevice,
     queue_family_properties: Vec<vk::QueueFamilyProperties>,
-    surface_loader: &ash::khr::surface::Instance,
-    surface_khr: vk::SurfaceKHR,
+    surface_data: &Option<SurfaceType>,
 ) -> usize {
     queue_family_properties
         .iter()
         .enumerate()
         .position(|(i, props)| {
-            let present = surface_loader
-                .get_physical_device_surface_support(physical_device, i as u32, surface_khr)
-                .unwrap();
+            let present = surface_data.as_ref().map(|(surface_loader, surface_khr)| {
+                surface_loader
+                    .get_physical_device_surface_support(physical_device, i as u32, *surface_khr)
+                    .unwrap()
+            }).unwrap_or(true);
+
             let graphics = props.queue_flags.contains(vk::QueueFlags::GRAPHICS);
             let compute = props.queue_flags.contains(vk::QueueFlags::COMPUTE);
             let has_timestamps = props.timestamp_valid_bits > 0;

@@ -31,6 +31,7 @@ mod terrain;
 mod model;
 mod camera;
 mod vehicle;
+mod context;
 
 use clap::Parser;
 use std::ops::ControlFlow;
@@ -39,7 +40,7 @@ use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::WindowId;
-use renderer::InternalApp;
+// use renderer::InternalApp;
 
 
 #[derive(clap::Parser, Clone, Debug)]
@@ -69,9 +70,14 @@ struct Args {
 
     /// Number of frames in flight to use. Set to 1 to basically disable frames in flight
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=6))]
-    frames_in_flight: u32
+    frames_in_flight: u32,
+    
+    /// Log gpu-allocator leaks on shutdown/panic
+    #[arg(long, default_value_t = false)]
+    log_alloc_leaks: bool
 }
 
+use crate::renderer::InternalApp;
 struct App {
     internal: Option<InternalApp>,
     args: Option<Args>,
@@ -170,7 +176,7 @@ pub fn main() {
     };
 
     let event_loop = reference.build().unwrap();
-        
+
     let mut app = App {
         start: Instant::now(),
         last: Instant::now(),

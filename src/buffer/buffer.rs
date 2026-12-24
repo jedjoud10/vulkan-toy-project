@@ -1,12 +1,17 @@
 
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
-use crate::renderer::GraphicsContext;
+use crate::context::GraphicsContext;
 
 // acceleration structure scratch buffer requires alignment to be at least 256
 // of course we can pass a flag to state that we are allocating an acceleration structure scratch buffer
 // but it is easier to simply set this as the min alignment for all buffers
 pub const MIN_BUFFER_ALIGNMENT: u64 = 256;
+
+trait BufferCreationContext {
+    fn get_device(&self) -> ash::Device;
+    fn get_allocator(&self) -> std::sync::Mutex<gpu_allocator::vulkan::Allocator>;
+}
 
 pub struct Buffer {
     pub buffer: vk::Buffer,
@@ -21,6 +26,7 @@ impl Buffer {
         allocator.free(self.allocation).unwrap();
     }
     
+    /*
     pub fn null() -> Buffer {
         Self {
             buffer: vk::Buffer::null(),
@@ -29,6 +35,58 @@ impl Buffer {
             size: 0,
         }
     }
+    */
+}
+
+
+pub unsafe fn create_buffer_with_location_with_flags_temporary(
+    device: &ash::Device,
+    allocator: &std::sync::Mutex<gpu_allocator::vulkan::Allocator>,
+    debug_marker: &crate::debug::DebugMarker,
+    size: usize,
+    name: &str,
+    flags: vk::BufferUsageFlags,
+    location: gpu_allocator::MemoryLocation
+) -> (vk::Buffer, Allocation, u64) {
+    let bytes_formatted = bytesize::ByteSize::b(size as u64);
+    log::trace!("creating buffer '{}' ({})", name, bytes_formatted.display().si());
+    let buffer_create_info = vk::BufferCreateInfo::default()
+        .flags(vk::BufferCreateFlags::DEVICE_ADDRESS_CAPTURE_REPLAY)
+        .usage(flags)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .size(size as u64);
+
+    // TODO: use a user-side sub-allocator for buffers to avoid doing the expensive API call
+    let buffer = device.create_buffer(&buffer_create_info, None).unwrap();
+
+    let mut requirements = device.get_buffer_memory_requirements(buffer);
+    requirements.alignment = requirements.alignment.max(MIN_BUFFER_ALIGNMENT); 
+
+    let mut allocator = allocator.lock().unwrap();
+
+    let allocation = allocator
+        .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
+            name: &format!("{name} allocation"),
+            requirements,
+            linear: true,
+            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+            location,
+        })
+        .unwrap();
+
+    crate::debug::set_object_name(buffer, &debug_marker, name);
+    
+    let device_memory = allocation.memory();
+    device.bind_buffer_memory(buffer, device_memory, allocation.offset()).unwrap();
+    
+    log::trace!("created buffer '{}' of size {}", name, bytes_formatted.display().si());
+
+    
+    let info = vk::BufferDeviceAddressInfo::default()
+        .buffer(buffer);
+    let address = device.get_buffer_device_address(&info);
+
+    (buffer, allocation, address)
 }
 
 pub unsafe fn create_buffer_with_location_with_flags(
@@ -64,7 +122,7 @@ pub unsafe fn create_buffer_with_location_with_flags(
         })
         .unwrap();
 
-    crate::debug::set_object_name(buffer, ctx.debug_marker, name);
+    crate::debug::set_object_name(buffer, &ctx.debug_marker, name);
     
     let device_memory = allocation.memory();
     ctx.device.bind_buffer_memory(buffer, device_memory, allocation.offset()).unwrap();

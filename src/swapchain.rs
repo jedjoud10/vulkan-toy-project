@@ -1,8 +1,8 @@
 use ash::vk;
 
-// for some reason using 2 gives the least amount of microstuttering???
-// idfk...
-pub const SWAPCHAIN_IMAGES: usize = 6;
+pub const SWAPCHAIN_IMAGES: usize = 3;
+
+pub type SurfaceType = (ash::khr::surface::Instance, vk::SurfaceKHR);
 
 pub unsafe fn create_swapchain(
     instance: &ash::Instance,
@@ -110,4 +110,63 @@ pub unsafe fn create_swapchain(
     }
     
     (swapchain_loader, swapchain, images, image_views, swapchain_format.format)
+}
+
+
+pub unsafe fn create_swapchain_device_find_format(
+    instance: &ash::Instance,
+    surface_loader: &ash::khr::surface::Instance,
+    surface_khr: vk::SurfaceKHR,
+    physical_device: vk::PhysicalDevice,
+    device: &ash::Device,
+) -> (
+    ash::khr::swapchain::Device,
+    vk::Format,
+) {    
+    let present_modes: Vec<vk::PresentModeKHR> = surface_loader
+        .get_physical_device_surface_present_modes(physical_device, surface_khr)
+        .unwrap();
+    log::debug!("present modes {:?}", present_modes);
+    
+
+    let surface_formats: Vec<vk::SurfaceFormatKHR> = surface_loader
+        .get_physical_device_surface_formats(physical_device, surface_khr)
+        .unwrap();
+
+    let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::STORAGE;
+
+    let mut supported_format: Option<vk::SurfaceFormatKHR> = None;
+    
+    for surface_format in surface_formats.iter() {
+        let swapchain_format = surface_format.format;
+        log::debug!("checking surface format {swapchain_format:?}");
+    
+        let image_format_properties = instance.get_physical_device_image_format_properties(physical_device, swapchain_format, vk::ImageType::TYPE_2D, vk::ImageTiling::OPTIMAL, usage, vk::ImageCreateFlags::empty());
+        
+        if let Ok(properties) = image_format_properties {
+            log::debug!("check ok");
+            log::debug!("{:?}", properties);
+
+            if properties.max_array_layers > 0 {
+                supported_format = Some(*surface_format);
+                break;
+            }
+
+            // TODO: add more tests to make sure we pick the best surface out of all of em
+        } else {
+            log::warn!("format not supported!")
+        }
+    }
+
+    let swapchain_format = supported_format.expect("no supported format bruh");
+    
+    let test = surface_loader
+        .get_physical_device_surface_capabilities(physical_device, surface_khr)
+        .unwrap();
+    log::debug!("surface min image cnt: {}", test.min_image_count);
+    log::debug!("surface max image cnt: {}", test.max_image_count);
+    
+    let swapchain_loader = ash::khr::swapchain::Device::new(instance, device);
+    
+    (swapchain_loader, swapchain_format.format)
 }

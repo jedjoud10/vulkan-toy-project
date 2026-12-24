@@ -36,16 +36,24 @@ include_dir = "0.7.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 crossbeam = "0.8.4"
 half = { version = "2.7.1", features = ["bytemuck"] }
-shader-slang = { git = "https://github.com/FloatyMonkey/slang-rs.git" }
+shader-slang = { git = "https://github.com/FloatyMonkey/slang-rs.git", optional = true }
 ctt = "0.5.0"
 obvhs = "0.3.3"
 glam = "0.33.6"
 zip = "9.5.1"
 slotmap = "1.1.1"
 rapier3d = "0.36.1"
+bitflags = { version = "2.13.2", features = ["bytemuck"] }
 
 [build-dependencies]
 shader-slang = { git = "https://github.com/FloatyMonkey/slang-rs.git" }
 
 [profile.dev.build-override]
 debug = true
+
+[profile.dev]
+opt-level = 3
+
+[features]
+default = []
+shader-hot-reload = ["dep:shader-slang"]

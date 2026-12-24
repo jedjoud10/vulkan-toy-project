@@ -3,7 +3,7 @@ use std::ptr::slice_from_raw_parts;
 use ash::vk;
 use bytemuck::{Pod, Zeroable, cast_slice};
 use gpu_allocator::vulkan::Allocator;
-use crate::{buffer, renderer::GraphicsContext};
+use crate::{buffer, context::GraphicsContext};
 
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -355,8 +355,8 @@ pub unsafe fn rebuild_tlas(
      */
 
     let queue_family_index = ctx.queue_family_index;
-    let acceleration_structure_device = ctx.acceleration_structure_device;
-    let device = ctx.device;
+    let acceleration_structure_device = &ctx.acceleration_structure_device;
+    let device = &ctx.device;
     
     let instances = vk::AccelerationStructureGeometryInstancesDataKHR::default()
         .array_of_pointers(false)

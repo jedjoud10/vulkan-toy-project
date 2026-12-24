@@ -1,11 +1,11 @@
 #language slang 2026
 #include "utils/pbr.slang"
-#include "utils/triplanar.slang"
 #include "utils/bindless.slang"
+#include "utils/materials.slang"
 
 struct PushConstants {
     float4x4 object_to_world;
-    uint material_base_sampled_image_index;
+    uint material_index;
     uint _padding;
 
     float3* vertex_buffer_address;
@@ -71,24 +71,17 @@ float4 frag_main(VertexOutput in_vert, uniform PushConstants pc) : SV_Target {
     if ((uniforms.toggles_bitmask & 1) == 1) {
         normal = normalize(in_vert.world_normal);
     }
+    // sample material
+    Material material = Material.load(pc.material_index);
+    Layer sampled_layer = material.sample_layer_uv_tangent_space_normals(in_vert.uv);
 
-    // sample textures
-    let sampler = samplers[NEAREST_SAMPLER_IDX];
-    float3 diffuse = sampled_images[pc.material_base_sampled_image_index].Sample(sampler, in_vert.uv).xyz;
-    float3 arm = sampled_images[pc.material_base_sampled_image_index+1].Sample(sampler, in_vert.uv).xyz;
-    
     // calculate world space normal perturbed by sampled tangent normal map
     if ((uniforms.toggles_bitmask & 2) == 2) {
-        // texture encoded using bc5, only have the RG channels, reconstruct the B channel
-        float2 tangent_normal = sampled_images[pc.material_base_sampled_image_index+2].Sample(sampler, in_vert.uv).xy * 2.0 - 1.0;
-        
-        // 1 - x^2 + y^2 = z^2 
-        float reconstructed_z = sqrt(1 - (pow(tangent_normal.x, 2) + pow(tangent_normal.y, 2)));
-        normal = normalize(mul(float3(tangent_normal, reconstructed_z), tbn)); 
+        normal = normalize(mul(sampled_layer.normal, tbn));
     }
 
     // construct PBR data
-    PbrSurfaceData pbr_surface_data = PbrSurfaceData(world, diffuse, normal, AoRoughnessMetallic(arm));
+    PbrSurfaceData pbr_surface_data = PbrSurfaceData(world, sampled_layer.diffuse, normal, AoRoughnessMetallic(sampled_layer.arm));
     CameraData camera_data = CameraData(view);
     float3 sun = uniforms.sun.xyz;
     float3 sun_colour = sun_colour(sun.xyz);

@@ -6,7 +6,7 @@ use gpu_allocator::vulkan::{Allocation, Allocator};
 use noise::NoiseFn;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
-use crate::{buffer::{self, SubBufferAllocation, SubBufferAllocator, SubBufferAllocatorStats}, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, renderer::GraphicsContext, terrain::{INDEX_STRIDE, VERTEX_STRIDE}};
+use crate::{buffer::{self, SubBufferAllocation, SubBufferAllocator, SubBufferAllocatorStats}, octree::{Node, Octree, OctreeDelta}, others, ray_tracing, context::GraphicsContext, terrain::{INDEX_STRIDE, VERTEX_STRIDE}};
 
 pub struct PersistentChunkRenderer {
     vertex_buffer: buffer::Buffer,
@@ -33,7 +33,7 @@ const INDEX_BUFFER_BYTE_SIZE: usize = TOTAL_INDICES * super::INDEX_STRIDE;
 
 
 impl PersistentChunkRenderer {
-    pub unsafe fn new(ctx: &GraphicsContext<'_>) -> Self {
+    pub unsafe fn new(ctx: &GraphicsContext) -> Self {
 
         let vertex_buffer = buffer::create_buffer_gpu_with_flags_super(ctx, VERTEX_BUFFER_BYTE_SIZE, "vertex buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
         let normals_buffer = buffer::create_buffer_gpu_with_flags_super(ctx, VERTEX_BUFFER_BYTE_SIZE, "normal buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
@@ -195,7 +195,7 @@ impl PersistentChunkRenderer {
         self.instances_buffer.destroy(device, allocator);
     }
     
-    pub unsafe fn pre_render_barriers(&self, ctx: &GraphicsContext<'_>, cmd: vk::CommandBuffer) {
+    pub unsafe fn pre_render_barriers(&self, ctx: &GraphicsContext, cmd: vk::CommandBuffer) {
         let vertex_buffer_barrier = vk::BufferMemoryBarrier2::default()
             .buffer(self.vertex_buffer.buffer)
             .size(vk::WHOLE_SIZE)
@@ -240,7 +240,7 @@ impl PersistentChunkRenderer {
         ctx.device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&buffer_memory_barriers));
     } 
 
-    pub unsafe fn pre_instance_creation_barriers(&self, ctx: &GraphicsContext<'_>, cmd: vk::CommandBuffer) {
+    pub unsafe fn pre_instance_creation_barriers(&self, ctx: &GraphicsContext, cmd: vk::CommandBuffer) {
         let vertex_buffer_barrier = vk::BufferMemoryBarrier2::default()
             .buffer(self.vertex_buffer.buffer)
             .size(vk::WHOLE_SIZE)

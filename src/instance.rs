@@ -21,7 +21,7 @@ const DEBUG_INSTANCE_VALIDATION_LAYERS: &[&CStr] = &[
 
 pub unsafe fn create_instance(
     entry: &ash::Entry,
-    raw_display_handle: RawDisplayHandle,
+    raw_display_handle: Option<RawDisplayHandle>,
     debug_stuff: bool,
 ) -> ash::Instance {
     let app_info = vk::ApplicationInfo::default()
@@ -31,9 +31,11 @@ pub unsafe fn create_instance(
         .engine_version(0)
         .engine_name(c"Unnamed");
 
-    let mut extension_names_ptrs = ash_window::enumerate_required_extensions(raw_display_handle)
-        .unwrap()
-        .to_vec();
+    let mut extension_names_ptrs = Vec::new();
+    
+    if let Some(raw_display_handle) = raw_display_handle {
+        extension_names_ptrs.extend_from_slice(ash_window::enumerate_required_extensions(raw_display_handle).unwrap());
+    }
 
     extension_names_ptrs.extend(REQUIRED_INSTANCE_EXTENSIONS.iter().map(|s| s.as_ptr()));
 

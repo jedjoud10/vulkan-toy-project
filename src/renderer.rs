@@ -32,6 +32,7 @@ use crate::utils::index_to_offset;
 use crate::utils::offset_to_index;
 use crate::terrain;
 use winit::event::MouseButton;
+use std::any::TypeId;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -81,87 +82,17 @@ const RASTERIZED_MS_CHUNKS: &str = "rasterized_ms_chunk";
 const RASTERIZED_MS_GENERATED_GRASS_SPV: &str = "rasterized_ms_generated_grass";
 
 
-pub struct GraphicsContext<'a> {
-    pub device: &'a ash::Device,
-    pub pool: vk::CommandPool,
-    pub queue: vk::Queue,
-    pub queue_family_index: u32,
-    pub mesh_shader_device: &'a ash::ext::mesh_shader::Device,
-    pub extended_dynamic_state3_device: &'a ash::ext::extended_dynamic_state3::Device,
-    pub acceleration_structure_device: &'a ash::khr::acceleration_structure::Device,
-    pub host_image_copy_device: &'a ash::ext::host_image_copy::Device,
-    
-    pub allocator: &'a Mutex<gpu_allocator::vulkan::Allocator>,
-    pub debug_marker: &'a debug::DebugMarker,
-    pub main_descriptor_set_layout: vk::DescriptorSetLayout,
-    pub main_pipeline_layout: vk::PipelineLayout,
-    pub descriptor_pool: vk::DescriptorPool,
-}
-
 macro_rules! dbgtext_writeln {
     ($dst:expr, $($arg:tt)*) => {
         writeln!($dst, $($arg)*).unwrap();
     };
 }
 
-
-pub type GraphicsPipelines = HashMap<&'static str, pipeline::GenericGraphicsPipeline>;
-pub type ComputePipelines = HashMap<&'static str, pipeline::GenericComputePipeline>;
-
 pub struct InternalApp {
-    // entry, physical device, logical device
-    entry: ash::Entry,
-    device: ash::Device,
-    instance: ash::Instance,
-    physical_device: vk::PhysicalDevice,
-    
-    // debug stuff
-    debug: Option<(
-        ash::ext::debug_utils::Instance,
-        vk::DebugUtilsMessengerEXT
-    )>,
-    debug_marker: Option<ash::ext::debug_utils::Device>,
-    
-    // surface & swapchain
-    surface_loader: ash::khr::surface::Instance,
-    surface_khr: vk::SurfaceKHR,
-    swapchain_format: vk::Format,
-    swapchain_loader: ash::khr::swapchain::Device,
-    swapchain: vk::SwapchainKHR,
-    swapchain_images: Vec<vk::Image>,
-    swapchain_image_views: Vec<vk::ImageView>,
-    
-    // queue
-    queue: vk::Queue,
-    queue_family_index: u32,
-    
-    // cmd buffs
-    pool: vk::CommandPool,
-    
-    // pipelines
-    graphics_pipelines: GraphicsPipelines,
-    compute_pipelines: ComputePipelines,
-    recompiler: pipeline::DedicatedPipelineRecompiler,
+    context: crate::context::GraphicsContext,
 
-    // extra devices
-    mesh_shader_device: ash::ext::mesh_shader::Device,
-    extended_dynamic_state3_device: ash::ext::extended_dynamic_state3::Device,
-    acceleration_structure_device: ash::khr::acceleration_structure::Device,
-    host_image_copy_device: ash::ext::host_image_copy::Device,
-    // TODO: when using ash rewrite; use KHR_copy_memory_indirect since it was promoted from NV_copy_memory_indirect
-
-    // descriptors & frames in flight
-    main_descriptor_set_layout: vk::DescriptorSetLayout,
-    main_pipeline_layout: vk::PipelineLayout,
-    frames_in_flight: Vec<PerFrameData>,
-    render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
-    descriptor_pool: vk::DescriptorPool,
-    render_targets_data: RenderTargetsData,
-            
-    // important too
-    allocator: Mutex<gpu_allocator::vulkan::Allocator>,
+    render_targets: RenderTargetsData,
     
-
     materials: Vec<Material>,
     materials_buffer: buffer::Buffer,
     tlas: ray_tracing::TopLevelAccelerationStructure,
@@ -172,9 +103,7 @@ pub struct InternalApp {
 
     counters_of_various_types: buffer::Buffer,
 
-    timestamp_period: f32,
     skybox: skybox::Skybox,
-    samplers: samplers::Samplers,
     uniform_buffer: buffer::Buffer,
 
     // debug settings
@@ -186,7 +115,7 @@ pub struct InternalApp {
 
     // other CPU stuff
     pub was_resized: bool,
-    pub window: Window,
+    pub window: Arc<Window>,
     pub input: Input,    
     last_frame_cpu_cmd_record_duration: Duration,
     frame_count: u64,
@@ -201,11 +130,12 @@ pub struct InternalApp {
     ticker: f32,
 }
 
+
 impl InternalApp {
     pub unsafe fn new(event_loop: &ActiveEventLoop, args: crate::Args) -> Self {
-        let window = event_loop
+        let window = Arc::new(event_loop
             .create_window(Window::default_attributes())
-            .unwrap();
+            .unwrap());
 
         if args.fullscreen {
             window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
@@ -213,98 +143,6 @@ impl InternalApp {
 
         window.set_cursor_visible(false);
         let raw_display_handle = window.display_handle().unwrap().as_raw();
-
-        let entry = ash::Entry::load().unwrap();
-
-        #[cfg(debug_assertions)]
-        let running_cfg_debug_assertions = true;
-
-        #[cfg(not(debug_assertions))]
-        let running_cfg_debug_assertions = false;
-
-        let debug_stuff = args.validate || running_cfg_debug_assertions;
-        let instance = instance::create_instance(&entry, raw_display_handle, debug_stuff);
-        log::info!("created instance");
-        let debug_messenger = debug::create_debug_messenger(&entry, &instance, debug_stuff).inspect(|_x| {
-            log::info!("created debug utils messenger");
-        });
-
-        let (surface_loader, surface_khr) = others::create_surface(&instance, &entry, &window);
-        log::info!("created surface");
-
-        let mut physical_device_candidates = instance
-            .enumerate_physical_devices()
-            .unwrap()
-            .into_iter()
-            .filter_map(|physical_device| {
-                physical_device::get_physical_device_score(
-                    physical_device,
-                    &instance,
-                    &surface_loader,
-                    surface_khr,
-                )
-            })
-            .collect::<Vec<PhysicalDeviceAndScore>>();
-        physical_device_candidates.sort_by_key(|tmp| tmp.score);
-
-        if physical_device_candidates.is_empty() {
-            log::error!("no physical device was chosen!");
-            panic!();
-        }
-        
-        let PhysicalDeviceAndScore {
-            physical_device,
-            intermediates,
-            ..
-        } = physical_device_candidates.pop().unwrap();
-
-        let mut physical_device_properties = vk::PhysicalDeviceProperties2::default();
-        instance.get_physical_device_properties2(physical_device, &mut physical_device_properties);
-        let physical_device_name = physical_device_properties.properties.device_name_as_c_str().unwrap().to_str().unwrap();
-
-        log::info!("selected physical device \"{}\"", physical_device_name);
-
-        let (device, queue_family_index, queue) = device::create_device_and_queue(
-            &instance,
-            physical_device,
-            &surface_loader,
-            surface_khr,
-            intermediates
-        );
-        log::info!("created device and fetched main queue");
-
-        let mesh_shader_device = ash::ext::mesh_shader::Device::new(&instance, &device);
-        let extended_dynamic_state3_device = ash::ext::extended_dynamic_state3::Device::new(&instance, &device);
-        let acceleration_structure_device = ash::khr::acceleration_structure::Device::new(&instance, &device);
-        let host_image_copy_device = ash::ext::host_image_copy::Device::new(&instance, &device);
-
-        let debug_marker = debug_messenger.is_some().then(|| {
-            let device = debug::create_debug_marker(&instance, &device);
-            log::info!("created debug marker object");
-            device
-        });
-
-        let mut allocator =
-            gpu_allocator::vulkan::Allocator::new(&gpu_allocator::vulkan::AllocatorCreateDesc {
-                instance: instance.clone(),
-                device: device.clone(),
-                physical_device,
-                debug_settings: gpu_allocator::AllocatorDebugSettings {
-                    log_leaks_on_shutdown: running_cfg_debug_assertions,
-                    log_frees: false,
-                    ..Default::default()
-                },
-                buffer_device_address: true,
-                allocation_sizes: gpu_allocator::AllocationSizes::default(),
-            })
-            .unwrap();
-        log::info!("created gpu allocator");
-
-        let pool_create_info = vk::CommandPoolCreateInfo::default()
-            .queue_family_index(queue_family_index)
-            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
-        let pool = device.create_command_pool(&pool_create_info, None).unwrap();
-        log::info!("created cmd pool");
 
         let mut extent = vk::Extent2D {
             width: 800,
@@ -318,106 +156,68 @@ impl InternalApp {
             }
         }
 
-        let (swapchain_loader, swapchain, swapchain_images, swapchain_image_views, swapchain_format) = swapchain::create_swapchain(
-            &instance,
-            &surface_loader,
-            surface_khr,
-            physical_device,
-            &device,
-            extent,
-            &debug_marker,
-            None,
-        );
-        log::info!("created swapchain with {} images", swapchain_images.len());
+        let surface_settings = Some(crate::context::SurfaceSettings {
+            raw_display_handle,
+            window: window.clone()
+        });
 
-        let (descriptor_pool, main_descriptor_set_layout) = others::create_descriptor_pool_and_bindless_descriptor_set(&device, &debug_marker);
-
-        let main_pipeline_layout = pipeline::create_bindless_pipeline_layout(&device, &debug_marker, main_descriptor_set_layout);
-        log::info!("created bindless pipeline layout");
-
-        let recompilation_context = pipeline::PipelineCompilationContext {
-            device: device.clone(),
-            debug_marker: debug_marker.clone(),
-            main_pipeline_layout: main_pipeline_layout.clone(),
+        let context_settings = crate::context::ContextSettings {
+            log_alloc_leaks_on_shutdown: args.log_alloc_leaks,
+            pipeline_settings: create_pipeline_create_settings(args.readback_performance_queries, args.downscale_factor),
+            frames_in_flight: 3,
         };
 
-        let settings = create_pipeline_create_settings(&args);
-        let mut recompiler = pipeline::spool_up_dedicated_compilation_thread(settings, recompilation_context);
-        recompiler.request();
+        let mut ctx = crate::context::GraphicsContext::new(surface_settings, context_settings);
 
-        let samplers = samplers::Samplers::create_samplers(&device);
-        log::info!("created samplers");        
+        for i in 0..ctx.frames_in_flight.len() {
+            let chunk_generation: crate::terrain::PerFrameChunkGenerationData = crate::terrain::PerFrameChunkGenerationData::create(&ctx);
 
-        let allocator = Mutex::new(allocator);
-        let mut ctx = GraphicsContext {
-            device: &device,
-            pool,
-            queue,
-            queue_family_index,
-            mesh_shader_device: &mesh_shader_device,
-            extended_dynamic_state3_device: &extended_dynamic_state3_device,
-            acceleration_structure_device: &acceleration_structure_device,
-            host_image_copy_device: &host_image_copy_device,
-            allocator: &allocator,
-            debug_marker: &debug_marker,
-            main_descriptor_set_layout,
-            main_pipeline_layout,
-            descriptor_pool,
-        };
+            let per_frame_data: &mut PerFrameData = ctx.frames_in_flight[i].as_mut().unwrap();
+            per_frame_data.other_data.insert(TypeId::of::<crate::terrain::PerFrameChunkGenerationData>(), Box::new(chunk_generation));
+        }
 
-        let skybox = skybox::create_skybox(&mut ctx);
+        let skybox = skybox::create_skybox(&ctx);
         log::info!("created skybox");
 
-        let frames_in_flight = (0..(args.frames_in_flight)).into_iter().map(|_| {
-            PerFrameData::create_per_frame_data(&mut ctx)
-        }).collect::<Vec<PerFrameData>>();
-        log::info!("created {} frames in flight structures", args.frames_in_flight);
-
-        let mut render_targets_data = RenderTargetsData::create_constant_descriptor_sets();
-        render_targets_data.recreate_rt_images_and_image_views_and_update_descriptor_sets(&mut ctx, extent, args.downscale_factor);
+        let mut render_targets = RenderTargetsData::create_constant_descriptor_sets();
+        render_targets.recreate_rt_images_and_image_views_and_update_descriptor_sets(&ctx, extent, args.downscale_factor);
         log::info!("created constant descriptor sets");
 
-        let timestamp_period = physical_device_properties.properties.limits.timestamp_period;
-
-        let terrain = terrain::Terrain::create(&mut ctx);
+        let terrain = terrain::Terrain::create(&ctx);
         
-        let cmd = others::begin_recording(&mut ctx);
-        let mut writer = buffer::begin_buffer_writer(&mut ctx);
+        let cmd = others::begin_recording(&ctx);
+        let mut writer = buffer::begin_buffer_writer(&ctx);
 
         let models = vec![
-            model::Model::new(vek::Vec3::new(0f32, 20f32, 0f32), "sphere.obj", &mut ctx, 0, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(10f32, 20f32, 0f32), "not_so_sphere.obj", &mut ctx, 1, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(-10f32, 20f32, 0f32), "modular_industrial_pipes_01_1k.obj", &mut ctx, 2, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(-30f32, 20f32, 0f32), "namaqualand_boulder_02_1k.obj", &mut ctx, 0, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(-40f32, 20f32, 0f32), "ingot_mesh.obj", &mut ctx, 1, cmd, &mut writer),
-            model::Model::new(vek::Vec3::new(-50f32, 20f32, 0f32), "dust_mesh_a.obj", &mut ctx, 2, cmd, &mut writer),     
-            model::Model::new(vek::Vec3::new(0f32, 18f32, 0f32), "rough_plane.obj", &mut ctx, 0, cmd, &mut writer),         
-            model::Model::new(vek::Vec3::new(0f32, 30f32, 0f32), "space_thing.obj", &mut ctx, 0, cmd, &mut writer),     
-            model::Model::new(vek::Vec3::new(0f32, 40f32, 0f32), "rock1.obj", &mut ctx, 0, cmd, &mut writer),     
-            model::Model::new(vek::Vec3::new(0f32, 50f32, 0f32), "rock2.obj", &mut ctx, 0, cmd, &mut writer),     
+            model::Model::new(vek::Vec3::new(0f32, 20f32, 0f32), "sphere.obj", &ctx, 0, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(10f32, 20f32, 0f32), "not_so_sphere.obj", &ctx, 1, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(-10f32, 20f32, 0f32), "modular_industrial_pipes_01_1k.obj", &ctx, 2, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(-30f32, 20f32, 0f32), "namaqualand_boulder_02_1k.obj", &ctx, 0, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(-40f32, 20f32, 0f32), "ingot_mesh.obj", &ctx, 1, cmd, &mut writer),
+            model::Model::new(vek::Vec3::new(-50f32, 20f32, 0f32), "dust_mesh_a.obj", &ctx, 2, cmd, &mut writer),     
+            model::Model::new(vek::Vec3::new(0f32, 18f32, 0f32), "rough_plane.obj", &ctx, 0, cmd, &mut writer),         
+            model::Model::new(vek::Vec3::new(0f32, 30f32, 0f32), "space_thing.obj", &ctx, 0, cmd, &mut writer),     
+            model::Model::new(vek::Vec3::new(0f32, 40f32, 0f32), "rock1.obj", &ctx, 0, cmd, &mut writer),     
+            model::Model::new(vek::Vec3::new(0f32, 50f32, 0f32), "rock2.obj", &ctx, 0, cmd, &mut writer),     
             
         ];
 
-        others::end_recording_and_submit(&mut ctx, cmd);
-        buffer::end_buffer_writer(&mut ctx, writer);
+        others::end_recording_and_submit(&ctx, cmd);
+        buffer::end_buffer_writer(&ctx, writer);
 
-        let tlas = ray_tracing::pre_create_tlas(&mut ctx);
+        let tlas = ray_tracing::pre_create_tlas(&ctx);
 
         // let tesselation_buffer = tesselation::precompute_tesselation_buffer(&mut ctx);
 
-        let render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]> = (0..swapchain::SWAPCHAIN_IMAGES).into_iter().map(|_| {
-            device.create_semaphore(&Default::default(), None).unwrap()
-        }).collect::<SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>>();
-
         let uniform_buffer = buffer::create_buffer_gpu_with_flags_super(
-            &mut ctx,
+            &ctx,
             size_of::<pipeline::PerFrameUniformData>(),
             "per frame uniform buffer",
             vk::BufferUsageFlags::UNIFORM_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST
         );
 
         // let scene = scene::Scene::new(&mut ctx);
-        let counters_of_various_types = buffer::create_buffer_gpu_default_flags(&mut ctx, size_of::<u32>() * 100, "counters");
+        let counters_of_various_types = buffer::create_buffer_gpu_default_flags(&ctx, size_of::<u32>() * 100, "counters");
 
 
         // this call can fail on x11
@@ -436,14 +236,8 @@ impl InternalApp {
         materials.par_extend(material_names.into_par_iter().map(|name| Material::new(&ctx, name)));
         materials.par_extend(zipped_material_names.into_par_iter().map(|name| Material::new_packed_zip(&ctx, name)));
 
-        let materials_buffer = buffer::create_buffer_gpu_with_flags_super(&mut ctx, materials.len() * size_of::<GpuMaterialInfo>(), "gpu materials buffer", vk::BufferUsageFlags::TRANSFER_DST);
-        let debug_text = debug_text::DebugText::new(&mut ctx);
-
-
-        // force to wait for pipeline compilation to finish
-        let mut graphics_pipelines: HashMap<&str, pipeline::GenericGraphicsPipeline> = Default::default();
-        let mut compute_pipelines: HashMap<&str, pipeline::GenericComputePipeline> = Default::default();
-        recompiler.wait(&mut graphics_pipelines, &mut compute_pipelines);
+        let materials_buffer = buffer::create_buffer_gpu_with_flags_super(&ctx, materials.len() * size_of::<GpuMaterialInfo>(), "gpu materials buffer", vk::BufferUsageFlags::TRANSFER_DST);
+        let debug_text = debug_text::DebugText::new(&ctx);
 
         // The world owns every structure needed by the simulation.
         let mut physics_world = PhysicsWorld::new();
@@ -473,123 +267,41 @@ impl InternalApp {
             input: Default::default(),
             player, camera,
             window,
-            instance,
-            entry,
-            device,
-            physical_device,
-            surface_loader,
-            surface_khr,
-            debug: debug_messenger,
-            debug_marker,
-            swapchain_loader,
-            swapchain_format,
-            swapchain,
-            queue_family_index,
-            queue,
-            pool,
-            render_targets_data,
-            descriptor_pool,
-            timestamp_period,
-            allocator,
+            render_targets,
             skybox,
             was_resized: false,
-            frames_in_flight,
             sun: vek::Vec3::new(1f32, 0.3f32,0.5f32).normalized(),
             debug_type: 0,
             stats: query_pool_statistics::QueryPoolStatistics::new(),
             args,
-            samplers,
-            swapchain_images,
-            swapchain_image_views,
-            main_descriptor_set_layout,
-            main_pipeline_layout,
-            mesh_shader_device,
-            extended_dynamic_state3_device,
-            graphics_pipelines,
-            compute_pipelines,
             wireframe: false,
             toggles_bitmask: 1u32 | 2u32,
             debug_text,
-            render_finished_semaphores,
             uniform_buffer,
-            acceleration_structure_device,
-            host_image_copy_device,
             terrain,
             models,
-            recompiler,
+            context: ctx,
         }
     }
 
     pub unsafe fn recreate_swapchain(&mut self) {
         log::warn!("recreating swapchain");
         self.was_resized = false;
-        self.device.device_wait_idle().unwrap();
+        self.context.device.device_wait_idle().unwrap();
 
         let width = self.window.inner_size().width;
         let height = self.window.inner_size().height;
-        
         let extent = vk::Extent2D { width, height };
+        
+        self.context.try_recreate_swapchain();
 
-        // recreate swapchain (pass in old swapchain as well) 
-        let (swapchain_loader, swapchain, swapchain_images, swapchain_image_views, swapchain_format) = swapchain::create_swapchain(
-            &self.instance,
-            &self.surface_loader,
-            self.surface_khr,
-            self.physical_device,
-            &self.device,
-            extent,
-            &self.debug_marker,
-            Some(self.swapchain)
-        );
-
-        // destroy old swapchain and image views...
-        self.swapchain_loader
-            .destroy_swapchain(self.swapchain, None);
-        for swapchain_image_view in self.swapchain_image_views.iter() {
-            self.device.destroy_image_view(*swapchain_image_view, None);
-        }
-
-        self.swapchain_loader = swapchain_loader;
-        self.swapchain_format = swapchain_format;
-        self.swapchain_images = swapchain_images;
-        self.swapchain_image_views = swapchain_image_views;
-        self.swapchain = swapchain;
-
-        let mut tmp = self.allocator.lock().unwrap();
-        self.render_targets_data.destroy_rt_images_and_image_views(&self.device, &mut tmp);
+        let mut tmp = self.context.allocator.lock().unwrap();
+        self.render_targets.destroy_rt_images_and_image_views(&self.context.device, &mut tmp);
         drop(tmp);
 
-        let mut ctx: GraphicsContext<'_> = GraphicsContext {
-            device: &self.device,
-            pool: self.pool,
-            queue: self.queue,
-            queue_family_index: self.queue_family_index,
-            mesh_shader_device: &self.mesh_shader_device,
-            extended_dynamic_state3_device: &self.extended_dynamic_state3_device,
-            acceleration_structure_device: &self.acceleration_structure_device,
-            host_image_copy_device: &self.host_image_copy_device,
-            allocator: &self.allocator,
-            debug_marker: &self.debug_marker,
-            main_descriptor_set_layout: self.main_descriptor_set_layout,
-            descriptor_pool: self.descriptor_pool,
-            main_pipeline_layout: self.main_pipeline_layout,
-        };
-
-        self.render_targets_data.recreate_rt_images_and_image_views_and_update_descriptor_sets(&mut ctx, extent, self.args.downscale_factor);
-
-
-        for frame in self.frames_in_flight.iter_mut() {
-            self.device.destroy_semaphore(frame.present_complete_semaphore, None);
-            frame.present_complete_semaphore = self.device.create_semaphore(&Default::default(), None).unwrap();
-        }
-
-        for render_finished_semaphore in self.render_finished_semaphores.iter_mut() {
-            self.device.destroy_semaphore(*render_finished_semaphore, None);
-            *render_finished_semaphore = self.device.create_semaphore(&Default::default(), None).unwrap();
-        }
-
-
-        self.device.device_wait_idle().unwrap();
+        let ctx = &self.context;
+        self.render_targets.recreate_rt_images_and_image_views_and_update_descriptor_sets(&ctx, extent, self.args.downscale_factor);
+        self.context.device.device_wait_idle().unwrap();
     }
 
     pub unsafe fn pre_render(&mut self, delta: f32) -> ControlFlow<()> {
@@ -657,7 +369,7 @@ impl InternalApp {
         }
 
         if self.input.get_button(Button::Keyboard(KeyCode::KeyR)).pressed() {
-            self.recompiler.request();
+            self.context.recompiler.request();
         }
 
         if self.input.get_button(Button::Keyboard(KeyCode::KeyK)).pressed() {
@@ -680,65 +392,50 @@ impl InternalApp {
     }
 
     pub unsafe fn render(&mut self, delta: f32, elapsed: f32) {
-        let frame_in_flight_index = self.frame_count % (self.frames_in_flight.len() as u64);
-        let render_targets = &self.render_targets_data;
-        let &mut PerFrameData {
-            present_complete_semaphore,
-            end_fence,
-            cmd,
-            main_descriptor_set,
-            query_pool,
-            pipeline_statistics_query_pool,
-            ref mut scratch_buffer,
-            ref mut readback_buffer,
-            ref mut chunk_generation,
-        } = &mut self.frames_in_flight[frame_in_flight_index as usize];
-
-
-        let present_complete_semaphores = [present_complete_semaphore];
-
-        let pre_wait_for_fence = Instant::now();
-        if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
-            log::error!("wait on fence err: {:?}", err);
+        let acquire = self.context.acquire(&mut self.frame_count, &mut self.was_resized);
+    
+        let data = if let Some(acquire) = acquire {
+            acquire
         } else {
-            // self.stats.import_data(self.frame_count, &self.device, query_pool, self.timestamp_period);
-        }
-
-        self.recompiler.try_wait(&self.device, &mut self.graphics_pipelines, &mut self.compute_pipelines);
-
-        let post_wait_for_fence = Instant::now();
-
-        let pre_acquire_swapchain = Instant::now();
-        let (acquired_swapchain_image_index, suboptimal) = self
-            .swapchain_loader
-            .acquire_next_image(
-                self.swapchain,
-                u64::MAX,
-                present_complete_semaphore,
-                vk::Fence::null(),
-            )
-            .unwrap();
-        let post_acquire_swapchain = Instant::now();
-
-        let swapchain_image = self.swapchain_images[acquired_swapchain_image_index as usize]; // then compose onto this...
-        let swapchain_image_view = self.swapchain_image_views[acquired_swapchain_image_index as usize];
-
-        
-        if suboptimal || self.was_resized {
-            log::debug!("suboptimal: {suboptimal}");
-            log::debug!("was resized: {}", self.was_resized);
-            
             self.recreate_swapchain();
-            self.was_resized = false;
             return;
-        }
+        };
 
-        self.device.reset_fences(&[end_fence]).unwrap();
-        let render_finished_semaphore = [self.render_finished_semaphores[acquired_swapchain_image_index as usize]];
+        let crate::context::SwapchainAcquireInfo {
+            swapchain_image,
+            swapchain_image_view,
+            render_finished_semaphore,
+            acquired_swapchain_image_index,
+            frame_in_flight_index,
+            mut per_frame_data,
+            wait_fence_duration,
+            acquire_swapchain_duration,
+            ..
+        } = data;
 
-        let mut storage_images_allocator = per_frame_data::PerFrameAllocator::new();
+        let PerFrameData {
+            main_descriptor_set,
+            cmd,
+            scratch_buffer,
+            other_data,
+            ..
+        } = &mut per_frame_data;
+
+        let main_descriptor_set = *main_descriptor_set;
+        let cmd = *cmd;
+
+        let hash_map = other_data;
+
+        let mut disjoint = hash_map.get_disjoint_mut([
+            &TypeId::of::<crate::terrain::PerFrameChunkGenerationData>(),
+            &TypeId::of::<crate::buffer::Buffer>()
+        ]);
+
+        let chunk_generation = disjoint[0].take().unwrap().downcast_mut::<crate::terrain::PerFrameChunkGenerationData>().unwrap();        
+
+        let mut storage_images_allocator = per_frame_data::BindlessImageAllocator::new();
         storage_images_allocator.push(swapchain_image_view);
-        storage_images_allocator.push(render_targets.rendered_image_view);
+        storage_images_allocator.push(self.render_targets.rendered_image_view);
         storage_images_allocator.push(self.skybox.skybox_array_image_view);
         storage_images_allocator.push(self.skybox.ambient_skybox_array_image_view);
         storage_images_allocator.push(self.skybox.clouds_image_view);
@@ -746,78 +443,28 @@ impl InternalApp {
                 
         // add bloom storage image views
         let bloom_storage_images_start_index = storage_images_allocator.current();
-        for bloom_storage_image_view in render_targets.bloom_mip_image_views.iter() {
+        for bloom_storage_image_view in self.render_targets.bloom_mip_image_views.iter() {
             storage_images_allocator.push(*bloom_storage_image_view);
         }
 
         // create bindless descriptor write for storage buffers
-        let storage_buffer_infos = vec![
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.uniform_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.debug_text.buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(readback_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.materials_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            /*
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.gpu_packed_aabbs_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.primitive_flat_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.counters_of_various_types.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.inverse_transforms_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.chunk_buffer_lookup.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.bvh_nodes_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.bvh_primitive_indices_lookup_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            */
-        ];
-
-        let storage_buffer_write = vk::WriteDescriptorSet::default()
-            .descriptor_count(storage_buffer_infos.len() as u32)
-            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-            .dst_binding(1)
-            .dst_set(main_descriptor_set)
-            .buffer_info(&storage_buffer_infos);
-
+        let mut storage_buffer_allocator = per_frame_data::BindlessBufferAllocator::new();
+        storage_buffer_allocator.push(self.uniform_buffer.buffer);
+        storage_buffer_allocator.push(self.debug_text.buffer.buffer);
+        storage_buffer_allocator.push(vk::Buffer::null());
+        storage_buffer_allocator.push(self.materials_buffer.buffer);
+        
         // create bindless descriptor write for image samplers
         let mut sampled_images_allocator = per_frame_data::PerFrameAllocator::new();
         sampled_images_allocator.push(self.skybox.skybox_image_view);
         sampled_images_allocator.push(self.skybox.ambient_skybox_image_view);
         sampled_images_allocator.push(self.skybox.clouds_image_view);
-        sampled_images_allocator.push(render_targets.rendered_image_view);
+        sampled_images_allocator.push(self.render_targets.rendered_image_view);
         
         // add bloom sampled image views
-        let bloom_sampled_images_entire_bloom_image_index = sampled_images_allocator.push(render_targets.entire_bloom_image_view);
+        let bloom_sampled_images_entire_bloom_image_index = sampled_images_allocator.push(self.render_targets.entire_bloom_image_view);
         let bloom_sampled_images_specific_mip_image_views_start_index = bloom_sampled_images_entire_bloom_image_index + 1;
-        for bloom_sampled_image_view in render_targets.bloom_mip_image_views.iter() {
+        for bloom_sampled_image_view in self.render_targets.bloom_mip_image_views.iter() {
             sampled_images_allocator.push(*bloom_sampled_image_view);
         }
 
@@ -831,11 +478,11 @@ impl InternalApp {
 
         let samplers = [
             vk::DescriptorImageInfo::default()
-                .sampler(self.samplers.nearest),
+                .sampler(self.context.samplers.nearest),
             vk::DescriptorImageInfo::default()
-                .sampler(self.samplers.linear_unclamped),
+                .sampler(self.context.samplers.linear_unclamped),
             vk::DescriptorImageInfo::default()
-                .sampler(self.samplers.linear_clamped)
+                .sampler(self.context.samplers.linear_clamped)
         ];
         let sampler_states_write = vk::WriteDescriptorSet::default()
             .descriptor_count(samplers.len() as u32)
@@ -855,102 +502,60 @@ impl InternalApp {
             .dst_set(main_descriptor_set)
             .dst_binding(4)
             .push_next(&mut acceleration_structure_write_tmp);
-        
 
-        self.device.update_descriptor_sets(&[
+        let device = &self.context.device;
+        
+        device.update_descriptor_sets(&[
             storage_images_allocator.to_descriptor_bindings(main_descriptor_set, vk::DescriptorType::STORAGE_IMAGE, 0),
-            storage_buffer_write,
+            storage_buffer_allocator.to_descriptor_bindings(main_descriptor_set, vk::DescriptorType::STORAGE_BUFFER, 1),
             sampled_images_allocator.to_descriptor_bindings(main_descriptor_set, vk::DescriptorType::SAMPLED_IMAGE, 2),
             sampler_states_write,
             acceleration_structure_write],
             &[]
         );
 
-
+        
+        let queue_family_index = self.context.queue_family_index;
         let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-        self.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
-        self.device
-            .begin_command_buffer(cmd, &cmd_buffer_begin_info)
-            .unwrap();
+        device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+        device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+        scratch_buffer.begin_of_cmd_recording(queue_family_index, device, cmd);
+
         let cpu_cmd_record_start = Instant::now();
-        self.device.cmd_reset_query_pool(cmd, query_pool, 0, query_pool_statistics::NUM_TIMESTAMP_QUERIES as u32);
-        self.device.cmd_reset_query_pool(cmd, pipeline_statistics_query_pool, 0, 1);
-        self.device.cmd_fill_buffer(cmd, self.counters_of_various_types.buffer, 0, vk::WHOLE_SIZE, 0);
-                
-        scratch_buffer.begin_of_cmd_recording(self.queue_family_index, &self.device, cmd);
         
-        let mut ctx = GraphicsContext {
-            device: &self.device,
-            pool: self.pool,
-            queue: self.queue,
-            queue_family_index: self.queue_family_index,
-            mesh_shader_device: &self.mesh_shader_device,
-            extended_dynamic_state3_device: &self.extended_dynamic_state3_device,
-            acceleration_structure_device: &self.acceleration_structure_device,
-            host_image_copy_device: &self.host_image_copy_device,
-            allocator: &mut self.allocator,
-            debug_marker: &self.debug_marker,
-            main_descriptor_set_layout: self.main_descriptor_set_layout,
-            main_pipeline_layout: self.main_pipeline_layout,
-            descriptor_pool: self.descriptor_pool,
-        };
-
-        let mut dynamic_instances = Vec::<vk::AccelerationStructureInstanceKHR>::new();
-
-        // update dynamic instances for TLAS
-        // self.dynamic_instances.clear();
-        // let mut models_metadata_buffer_write =  Vec::<GpuModelMetadata>::new();
-        for model in self.models.iter() {
-            dynamic_instances.push(model.instance);
-            /*
-            models_metadata_buffer_write.push(GpuModelMetadata {
-                material_base_index: self.materials[model.material_index as usize].base_index,
-                storage_buffers_base_index: model.base_index,
-            });
-            */
-        }
-
-        // for chunk in self.multiple_chunks.chunks.values().filter_map(|x| x.as_ref()) {
-            // dynamic_instances.push(chunk.instance);
-            /*
-            models_metadata_buffer_write.push(GpuModelMetadata {
-                material_base_index: self.materials[0].base_index,
-                storage_buffers_base_index: 0,
-            });
-            */
-        // }
-        // */
-
-
-
-        // update models metadata buffer
-        //self.device.cmd_update_buffer(cmd, self.models_buffer.buffer, 0, cast_slice(models_metadata_buffer_write.as_slice()));
-
-
-
+        // TODO: UNCOMMENT THESE ARE IMPORTANT!!!
+        // device.cmd_reset_query_pool(cmd, query_pool, 0, query_pool_statistics::NUM_TIMESTAMP_QUERIES as u32);
+        // device.cmd_reset_query_pool(cmd, pipeline_statistics_query_pool, 0, 1);
+        
+        device.cmd_fill_buffer(cmd, self.counters_of_various_types.buffer, 0, vk::WHOLE_SIZE, 0);
+                        
         let subresource_range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
 
-        if self.recompiler.recompiling {
+        if self.context.recompiler.recompiling {
             dbgtext_writeln!(&mut self.debug_text, "SHADERS RECOMPILING ...");
         } else {
-            if self.recompiler.errored {
+            if self.context.recompiler.errored {
                 dbgtext_writeln!(&mut self.debug_text, "SHADER COMPILATION ERROR CHECK LOGS");
             
             } else {
-                dbgtext_writeln!(&mut self.debug_text, "COMPILED SHADERS IN {:.2}s", self.recompiler.last_time_taken);
+                dbgtext_writeln!(&mut self.debug_text, "COMPILED SHADERS IN {:.2}s", self.context.recompiler.last_time_taken);
             }
         }
 
         dbgtext_writeln!(&mut self.debug_text, "CPU delta: {:.2}ms", delta*1000f32);
         dbgtext_writeln!(&mut self.debug_text, "CPU command buffer record duration: {:.2}ms", self.last_frame_cpu_cmd_record_duration.as_micros() as f32 / 1000.0f32);
-        dbgtext_writeln!(&mut self.debug_text, "CPU fence wait duration: {:.2}ms", (post_wait_for_fence - pre_wait_for_fence).as_micros() as f32 / 1000.0f32);
-        dbgtext_writeln!(&mut self.debug_text, "CPU fence acquire swapchain duration: {:.2}ms", (post_acquire_swapchain - pre_acquire_swapchain).as_micros() as f32 / 1000.0f32);
+        dbgtext_writeln!(&mut self.debug_text, "CPU fence wait duration: {:.2}ms", wait_fence_duration.as_micros() as f32 / 1000.0f32);
+        dbgtext_writeln!(&mut self.debug_text, "CPU fence acquire swapchain duration: {:.2}ms", acquire_swapchain_duration.as_micros() as f32 / 1000.0f32);
+        dbgtext_writeln!(&mut self.debug_text, "largest scratch buffer allocation: {}", ByteSize::b(scratch_buffer.stats.largest_allocation_ever as u64).display());
+        dbgtext_writeln!(&mut self.debug_text, "last-frame scratch buffer size: {}", ByteSize::b(scratch_buffer.stats.last_frame_allocation_size as u64).display());
 
-        self.stats.add_to_debug_text(&mut self. debug_text);
+        // hi
+
+        // self.stats.add_to_debug_text(&mut self. debug_text);
 
         dbgtext_writeln!(&mut self.debug_text, "pos: {:.2}", self.camera.position);
         dbgtext_writeln!(&mut self.debug_text, "debug type: {}", self.debug_type);
@@ -959,7 +564,7 @@ impl InternalApp {
         dbgtext_writeln!(&mut self.debug_text, "wireframe: {}", self.wireframe);
         dbgtext_writeln!(&mut self.debug_text, "updating frustum: {}", self.camera.update_frustum);
 
-        let report = ctx.allocator.lock().unwrap().generate_report();
+        let report = self.context.allocator.lock().unwrap().generate_report();
         let reserved_bytes = ByteSize::b(report.total_reserved_bytes).display().iec();
         let allocated_bytes = ByteSize::b(report.total_reserved_bytes).display().iec();
         dbgtext_writeln!(&mut self.debug_text, "reserved bytes: {}", reserved_bytes);
@@ -974,8 +579,7 @@ impl InternalApp {
 
         dbgtext_writeln!(&mut self.debug_text, "vertex: {}", terrain_stats.persistent_renderer_stats.vertices_sub_buffer_allocator_stats);
         dbgtext_writeln!(&mut self.debug_text, "index: {}", terrain_stats.persistent_renderer_stats.indices_sub_buffer_allocator_stats);
-
-
+        
         /*
         dbgtext_writeln!(&mut self.debug_text, "chunks in use: {}", self.scene.chunks.iter().filter(|x| x.used).count());
         dbgtext_writeln!(&mut self.debug_text, "total primitives: {}", self.scene.primitive_flat_list.len());
@@ -1028,30 +632,29 @@ impl InternalApp {
         */
 
         
-        self.debug_text.update_debug_text(&ctx.device, cmd);        
+        self.debug_text.update_debug_text(&device, cmd);        
 
-        let gpu_material_data = self.materials.iter().map(|x| GpuMaterialInfo { base_index: x.base_index }).collect::<Vec<_>>();
-        buffer::write_with_scratch_buffer(&mut ctx, cmd, scratch_buffer, cast_slice(&gpu_material_data), self.materials_buffer.buffer, 0);
+        let gpu_material_data = self.materials.iter().map(|x| GpuMaterialInfo::from_material(x)).collect::<Vec<_>>();
+        buffer::write_with_scratch_buffer(&self.context, cmd, scratch_buffer, cast_slice(&gpu_material_data), self.materials_buffer.buffer, 0);
 
-
-        ray_tracing::rebuild_tlas(dynamic_instances.iter().cloned(), &self.tlas, &mut ctx, cmd, scratch_buffer);
+        // ray_tracing::rebuild_tlas(dynamic_instances.iter().cloned(), &self.tlas, &mut ctx, cmd, scratch_buffer);
 
         // self.scene.update(elapsed);
         // scene::rebuild_gpu_scene(&mut self.scene, cmd, scratch_buffer, &mut ctx, self.movement.position);
 
         // bind the descriptor set for subsequent pipelines
-        self.device.cmd_bind_descriptor_sets(
+        device.cmd_bind_descriptor_sets(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
-            self.main_pipeline_layout,
+            self.context.main_pipeline_layout,
             0,
             &[main_descriptor_set],
             &[],
         );
-        self.device.cmd_bind_descriptor_sets(
+        device.cmd_bind_descriptor_sets(
             cmd,
             vk::PipelineBindPoint::GRAPHICS,
-            self.main_pipeline_layout,
+            self.context.main_pipeline_layout,
             0,
             &[main_descriptor_set],
             &[],
@@ -1088,15 +691,18 @@ impl InternalApp {
             
         };
 
-        self.device.cmd_update_buffer(cmd, self.uniform_buffer.buffer, 0, bytes_of(&uniform_per_frame_data));
+        device.cmd_update_buffer(cmd, self.uniform_buffer.buffer, 0, bytes_of(&uniform_per_frame_data));
 
         let push_constants = pipeline::PostProcessPushConstants {
             bloom_sampled_images_entire_bloom_image_view_start: bloom_sampled_images_entire_bloom_image_index,
         };
 
-        self.device.cmd_push_constants(
+        let ctx = &self.context;
+        let queue_family_index = self.context.queue_family_index;
+
+        device.cmd_push_constants(
             cmd,
-            self.main_pipeline_layout,
+            ctx.main_pipeline_layout,
             vk::ShaderStageFlags::ALL,
             0,
             bytes_of(&push_constants)
@@ -1109,8 +715,8 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::MEMORY_WRITE)
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .size(vk::WHOLE_SIZE);
         let debug_text_buffer_barrier = vk::BufferMemoryBarrier2::default()
             .buffer(self.debug_text.buffer.buffer)
@@ -1118,8 +724,8 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::MEMORY_WRITE)
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .size(vk::WHOLE_SIZE);
         let materials_gpu_buffer_barrier = vk::BufferMemoryBarrier2::default()
             .buffer(self.materials_buffer.buffer)
@@ -1127,8 +733,8 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::MEMORY_WRITE)
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .size(vk::WHOLE_SIZE);
         /*
         let gpu_packed_aabbs_buffer = vk::BufferMemoryBarrier2::default()
@@ -1193,8 +799,8 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::MEMORY_WRITE)
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .size(vk::WHOLE_SIZE);
         let buffer_memory_barriers = [
             uniform_buffer_barrier,
@@ -1214,30 +820,30 @@ impl InternalApp {
 
         let image_memory_barriers = [];
         let dep = vk::DependencyInfo::default().buffer_memory_barriers(&buffer_memory_barriers).image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);
+        device.cmd_pipeline_barrier2(cmd, &dep);
 
         
         self.terrain.stuff(self.player.current_state.position);
-        self.terrain.frame(&mut ctx, &mut self.physics_world, scratch_buffer, cmd, chunk_generation, &self.compute_pipelines);
+        self.terrain.frame(&ctx, &mut self.physics_world, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
 
         // self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::ENTIRE_FRAME_QUERY_START);
         
         
-        self.device.cmd_bind_pipeline(
+        device.cmd_bind_pipeline(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
-            self.compute_pipelines[COMPUTE_SKY][WRITE_CLOUDS_ENTRY_POINT],
+            self.context.compute_pipelines[COMPUTE_SKY][WRITE_CLOUDS_ENTRY_POINT],
         );
 
-        self.device.cmd_dispatch(cmd, skybox::CLOUDS_RESOLUTION.div_ceil(8), skybox::CLOUDS_RESOLUTION.div_ceil(8), 1);
+        device.cmd_dispatch(cmd, skybox::CLOUDS_RESOLUTION.div_ceil(8), skybox::CLOUDS_RESOLUTION.div_ceil(8), 1);
 
-        self.device.cmd_bind_pipeline(
+        device.cmd_bind_pipeline(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
-            self.compute_pipelines[COMPUTE_SKY][WRITE_SKYBOX_ENTRY_POINT]
+            self.context.compute_pipelines[COMPUTE_SKY][WRITE_SKYBOX_ENTRY_POINT]
         );
 
-        self.device.cmd_dispatch(cmd, skybox::SKYBOX_RESOLUTION.div_ceil(8), skybox::SKYBOX_RESOLUTION.div_ceil(8), 6);
+        device.cmd_dispatch(cmd, skybox::SKYBOX_RESOLUTION.div_ceil(8), skybox::SKYBOX_RESOLUTION.div_ceil(8), 6);
         
         // self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::SKYBOX_PASS_TO_SDF_PASS_QUERY);
         /*
@@ -1265,8 +871,8 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(self.skybox.skybox_image)
             .subresource_range(skybox_subresource_range);
         let clouds_image_barrier = vk::ImageMemoryBarrier2::default()
@@ -1276,24 +882,24 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(self.skybox.clouds_image)
             .subresource_range(clouds_subresource_range);
         let image_memory_barriers = [skybox_image_barrier, clouds_image_barrier];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);
+        device.cmd_pipeline_barrier2(cmd, &dep);
 
-        self.device.cmd_bind_pipeline(
+        device.cmd_bind_pipeline(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
-            self.compute_pipelines[COMPUTE_SKY][BLUR_AMBIENT_SKYBOX_ENTRY_POINT]
+            self.context.compute_pipelines[COMPUTE_SKY][BLUR_AMBIENT_SKYBOX_ENTRY_POINT]
         );
 
-        self.device.cmd_dispatch(cmd, skybox::AMBIENT_SKYBOX_RESOLUTION, skybox::AMBIENT_SKYBOX_RESOLUTION, 6);
+        device.cmd_dispatch(cmd, skybox::AMBIENT_SKYBOX_RESOLUTION, skybox::AMBIENT_SKYBOX_RESOLUTION, 6);
         
 
-        self.device.cmd_dispatch(cmd, skybox::AMBIENT_SKYBOX_RESOLUTION.div_ceil(8), skybox::AMBIENT_SKYBOX_RESOLUTION.div_ceil(8), 6);
+        device.cmd_dispatch(cmd, skybox::AMBIENT_SKYBOX_RESOLUTION.div_ceil(8), skybox::AMBIENT_SKYBOX_RESOLUTION.div_ceil(8), 6);
 
         let left = self.input.get_button(Button::Mouse(MouseButton::Left)).pressed();
         if left {
@@ -1379,8 +985,8 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(self.skybox.skybox_image)
             .subresource_range(skybox_subresource_range);
         let clouds_image_barrier = vk::ImageMemoryBarrier2::default()
@@ -1390,8 +996,8 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(self.skybox.clouds_image)
             .subresource_range(clouds_subresource_range);
         let ambient_clouds_image_barrier = vk::ImageMemoryBarrier2::default()
@@ -1401,16 +1007,16 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(self.skybox.ambient_skybox_image)
             .subresource_range(clouds_subresource_range);
         let image_memory_barriers = [skybox_image_barrier, clouds_image_barrier, ambient_clouds_image_barrier];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);
+        self.context.device.cmd_pipeline_barrier2(cmd, &dep);
 
         /*
-        self.device.cmd_bind_pipeline(
+        self.context.device.cmd_bind_pipeline(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
             self.compute_pipelines[COMPUTE_VXGI]["voxelize"],
@@ -1418,7 +1024,7 @@ impl InternalApp {
 
 
         let group_count = self.scene.vxgi_texture.size.map(|x| x.div_ceil(4));
-        self.device.cmd_dispatch(cmd, group_count.w, group_count.h, group_count.d);
+        self.context.device.cmd_dispatch(cmd, group_count.w, group_count.h, group_count.d);
 
         let full_image_barrier = vk::ImageMemoryBarrier2::default()
             .old_layout(vk::ImageLayout::GENERAL)
@@ -1427,13 +1033,13 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(self.scene.vxgi_texture.image)
             .subresource_range(subresource_range);
         let image_memory_barriers = [full_image_barrier];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);
+        self.context.device.cmd_pipeline_barrier2(cmd, &dep);
 
         let mips = self.scene.vxgi_texture.specific_mip_image_views.as_ref().unwrap();
 
@@ -1452,17 +1058,17 @@ impl InternalApp {
                 .dst_access_mask(vk::AccessFlags2::SHADER_READ)
                 .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
                 .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                .src_queue_family_index(self.queue_family_index)
-                .dst_queue_family_index(self.queue_family_index)
+                .src_queue_family_index(queue_family_index)
+                .dst_queue_family_index(queue_family_index)
                 .image(self.scene.vxgi_texture.image)
                 .subresource_range(previous_mip_level_subresource_range);
             let barriers = [previous_mip_image_memory_barrier];
             let dep = vk::DependencyInfo::default().image_memory_barriers(&barriers);
-            self.device.cmd_pipeline_barrier2(cmd, &dep);
+            self.context.device.cmd_pipeline_barrier2(cmd, &dep);
 
 
             
-            self.device.cmd_bind_pipeline(
+            self.context.device.cmd_bind_pipeline(
                 cmd,
                 vk::PipelineBindPoint::COMPUTE,
                 self.compute_pipelines[COMPUTE_VXGI]["mip_map_downsample"],
@@ -1473,14 +1079,14 @@ impl InternalApp {
             let group_count = self.scene.vxgi_texture.size.map(|x| (x / scaling_factor).div_ceil(4));
 
             let pc = [sdf_storage_images_start_index + mip_index, sdf_storage_images_start_index + mip_index + 1];
-            self.device.cmd_push_constants(cmd, self.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytes_of(&pc));
+            self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytes_of(&pc));
 
-            self.device.cmd_dispatch(cmd, group_count.w, group_count.h, group_count.d);
+            self.context.device.cmd_dispatch(cmd, group_count.w, group_count.h, group_count.d);
         }
         */
 
         /*/
-        self.device.cmd_bind_pipeline(
+        self.context.device.cmd_bind_pipeline(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
             self.compute_pipelines[COMPUTE_LIGHTPROBES]["main2"],
@@ -1488,16 +1094,16 @@ impl InternalApp {
 
 
         let group_count = self.scene.texture3.size.map(|x| x.div_ceil(4));
-        self.device.cmd_dispatch(cmd, group_count.w, group_count.h, group_count.d);
+        self.context.device.cmd_dispatch(cmd, group_count.w, group_count.h, group_count.d);
         */
         
-        // self.device.cmd_bind_pipeline(
+        // self.context.device.cmd_bind_pipeline(
         //     cmd,
         //     vk::PipelineBindPoint::COMPUTE,
         //     self.compute_pipelines[COMPUTE_FULLSCREEN]["prepass"],
         // );
         
-        // self.device.cmd_dispatch(cmd, (size.x/4).div_ceil(8), (size.x/4).div_ceil(8), 1);
+        // self.context.device.cmd_dispatch(cmd, (size.x/4).div_ceil(8), (size.x/4).div_ceil(8), 1);
 
         
         let skybox_subresource_range = vk::ImageSubresourceRange::default()
@@ -1515,8 +1121,8 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(self.skybox.skybox_image)
             .subresource_range(skybox_subresource_range);
         let clouds_image_barrier = vk::ImageMemoryBarrier2::default()
@@ -1526,8 +1132,8 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(self.skybox.clouds_image)
             .subresource_range(clouds_subresource_range);
         let ambient_clouds_image_barrier = vk::ImageMemoryBarrier2::default()
@@ -1537,20 +1143,20 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_SAMPLED_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(self.skybox.ambient_skybox_image)
             .subresource_range(clouds_subresource_range);
         let rendered_image_barrier = vk::ImageMemoryBarrier2::default()
-            .old_layout(vk::ImageLayout::GENERAL)
-            .new_layout(vk::ImageLayout::GENERAL)
-            .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE | vk::AccessFlags2::SHADER_STORAGE_READ)
-            .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE | vk::AccessFlags2::SHADER_STORAGE_READ)
-            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
-            .image(render_targets.rendered_image)
+            .old_layout(vk::ImageLayout::UNDEFINED)
+            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+            .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+            .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+            .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
+            .image(self.render_targets.rendered_image)
             .subresource_range(subresource_range);
         let pre_pass_image_barrier = vk::ImageMemoryBarrier2::default()
             .old_layout(vk::ImageLayout::GENERAL)
@@ -1559,9 +1165,9 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE | vk::AccessFlags2::SHADER_STORAGE_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
-            .image(render_targets.rendered_pre_pass)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
+            .image(self.render_targets.rendered_pre_pass)
             .subresource_range(subresource_range);
         let depth_image_barrier = vk::ImageMemoryBarrier2::default()
             .old_layout(vk::ImageLayout::UNDEFINED)
@@ -1570,21 +1176,21 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE)
             .src_stage_mask(vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS)
             .dst_stage_mask(vk::PipelineStageFlags2::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags2::LATE_FRAGMENT_TESTS)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
-            .image(render_targets.rendered_depth_image)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
+            .image(self.render_targets.rendered_depth_image)
             .subresource_range(vk::ImageSubresourceRange::default()
                 .aspect_mask(vk::ImageAspectFlags::DEPTH)
                 .level_count(1)
                 .layer_count(1));
         let image_memory_barriers = [skybox_image_barrier, clouds_image_barrier, rendered_image_barrier, pre_pass_image_barrier, ambient_clouds_image_barrier, depth_image_barrier];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);
+        self.context.device.cmd_pipeline_barrier2(cmd, &dep);
 
 
 
         
-        // self.device.cmd_bind_pipeline(
+        // self.context.device.cmd_bind_pipeline(
         //     cmd,
         //     vk::PipelineBindPoint::COMPUTE,
         //     self.compute_pipelines[COMPUTE_FULLSCREEN]["main"],
@@ -1598,13 +1204,13 @@ impl InternalApp {
             .load_op(vk::AttachmentLoadOp::DONT_CARE)
             .store_op(vk::AttachmentStoreOp::STORE)
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .image_view(render_targets.rendered_image_view);
+            .image_view(self.render_targets.rendered_image_view);
         let depth_attachment = vk::RenderingAttachmentInfo::default()
             .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1f32, stencil: 0 } })
             .load_op(vk::AttachmentLoadOp::CLEAR)
             .store_op(vk::AttachmentStoreOp::DONT_CARE)
             .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-            .image_view(render_targets.rendered_depth_image_image_view);
+            .image_view(self.render_targets.rendered_depth_image_image_view);
         let color_attachments = [color_attachment];
         let rendering_info = vk::RenderingInfo::default()
             .color_attachments(&color_attachments)
@@ -1613,15 +1219,15 @@ impl InternalApp {
             .render_area(render_area)
             .view_mask(0);
 
-        self.device.cmd_set_viewport(cmd, 0, &[viewport]);
-        self.device.cmd_set_scissor(cmd, 0, &[render_area]);
+        self.context.device.cmd_set_viewport(cmd, 0, &[viewport]);
+        self.context.device.cmd_set_scissor(cmd, 0, &[render_area]);
         
-        self.device.cmd_begin_rendering(cmd, &rendering_info);
+        self.context.device.cmd_begin_rendering(cmd, &rendering_info);
 
         // render background skybox and clouds
-        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_SKY]);
-        self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, vk::PolygonMode::FILL);
-        self.device.cmd_draw(cmd, 6, 1, 0, 0);
+        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_SKY]);
+        self.context.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, vk::PolygonMode::FILL);
+        self.context.device.cmd_draw(cmd, 6, 1, 0, 0);
 
         
         let polygon_mode = match self.debug_type {
@@ -1632,16 +1238,16 @@ impl InternalApp {
 
         /*
         // render objs using mesh shaders (passthrough) 
-        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_PASSTHROUGH_SPV]);
+        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_PASSTHROUGH_SPV]);
         self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
         let triangle_count = self.index_count / 3;
-        self.device.cmd_push_constants(cmd, self.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&triangle_count));
+        self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&triangle_count));
         self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  triangle_count.div_ceil(32), 1, 1);
         */
 
         // render objs (tesselated)
         /*
-        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_TESSELALTION_SPV]);
+        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_TESSELALTION_SPV]);
         self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
         let triangle_count = self.index_count / 3;
         self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  triangle_count, 1, 1);
@@ -1649,7 +1255,7 @@ impl InternalApp {
 
         // render other objs
         /*
-        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_GENERATED_1_SPV]);
+        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_GENERATED_1_SPV]);
         self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
         for x in -1..1i32 {
             for y in -0..1i32 {
@@ -1673,7 +1279,7 @@ impl InternalApp {
                         chunk_offset,
                         lod,
                     };
-                    self.device.cmd_push_constants(cmd, self.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&pc));
+                    self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&pc));
                     self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  8, 8, 8);
                 }
             }
@@ -1682,7 +1288,7 @@ impl InternalApp {
 
         // render grass
         /*
-        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_GENERATED_GRASS_SPV]);
+        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_GENERATED_GRASS_SPV]);
         self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
         self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  16, 16, 1);
         */
@@ -1692,26 +1298,27 @@ impl InternalApp {
         }
 
         
-        self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
+        self.context.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
 
         // render models
-        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED]);
+        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED]);
         for (_, model) in self.models.iter().enumerate() {
-            model.render(cmd, &self.device, self.main_pipeline_layout, &self.materials);
+            model.render(cmd, &self.context.device, self.context.main_pipeline_layout);
         }
         let model = self.models.last().unwrap();
 
         // render car
-        model.render_at(cmd, &self.device, self.main_pipeline_layout, &self.materials, (self.player.interpolated_state.position, self.player.interpolated_state.rotation), 1.0);
+        model.render_at(cmd, &self.context.device, self.context.main_pipeline_layout, &self.materials, (self.player.interpolated_state.position, self.player.interpolated_state.rotation), 1.0);
         
         // render car wheels
         for crate::vehicle::WheelState { position, rotation } in &self.player.interpolated_state.wheels {
             let base = self.player.interpolated_state.rotation;
             let local = vek::Quaternion::<f32>::rotation_z(-rotation);
-            model.render_at(cmd, &self.device, self.main_pipeline_layout, &self.materials, (*position, base * local), 0.45);
+            model.render_at(cmd, &self.context.device, self.context.main_pipeline_layout, &self.materials, (*position, base * local), 0.45);
         }
 
-        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_INSTANCED]);
+        // self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_INSTANCED]);
+        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_INSTANCED]);
         let model = self.models.last().unwrap();
         
         let mut instances: Vec<vek::Vec3<f32>> = vec![];
@@ -1721,20 +1328,20 @@ impl InternalApp {
                 instances.push(vek::Vec3::new(x as f32 * -2f32, 15f32, -y as f32 * 2f32));
             }
         } 
-        model.render_instanced(cmd, &self.device, self.main_pipeline_layout, &self.materials, &instances, scratch_buffer);
+        model.render_instanced(cmd, &self.context.device, self.context.main_pipeline_layout, &instances, scratch_buffer);
         
         
     
         // render chunks
-        // self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_CHUNKS]);
-        self.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_CHUNKS]);
+        // self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_CHUNKS]);
+        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_CHUNKS]);
         // self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
-        self.terrain.render_all_chunks(&mut ctx, cmd, scratch_buffer, &self.materials);
+        self.terrain.render_all_chunks(&ctx, cmd, scratch_buffer, &self.materials);
     
-        self.device.cmd_end_rendering(cmd);
-        // self.device.cmd_end_query(cmd, pipeline_statistics_query_pool, 0);
+        self.context.device.cmd_end_rendering(cmd);
+        // self.context.device.cmd_end_query(cmd, pipeline_statistics_query_pool, 0);
 
-        // self.device.cmd_dispatch(cmd, size.x.div_ceil(8), size.y.div_ceil(8), 1);
+        // self.context.device.cmd_dispatch(cmd, size.x.div_ceil(8), size.y.div_ceil(8), 1);
 
         
         // transition rendered image from color attachment to sampled shader read (for bloom passes)
@@ -1745,9 +1352,9 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::MEMORY_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
-            .image(render_targets.rendered_image)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
+            .image(self.render_targets.rendered_image)
             .subresource_range(subresource_range);
         let full_passes_bloom = vk::ImageMemoryBarrier2::default()
             .old_layout(vk::ImageLayout::UNDEFINED)
@@ -1756,18 +1363,18 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ)
             .src_stage_mask(vk::PipelineStageFlags2::NONE)
             .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
-            .image(render_targets.bloom_image)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
+            .image(self.render_targets.bloom_image)
             .subresource_range(vk::ImageSubresourceRange::default().level_count(vk::REMAINING_MIP_LEVELS).layer_count(1).aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).base_array_layer(0));
         let image_memory_barriers = [rendered_image_barrier, full_passes_bloom];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);   
+        self.context.device.cmd_pipeline_barrier2(cmd, &dep);   
 
 
         let image_memory_barriers = [full_passes_bloom];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);
+        self.context.device.cmd_pipeline_barrier2(cmd, &dep);
 
         
         #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -1779,19 +1386,19 @@ impl InternalApp {
         }
 
         
-        self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::MAIN_FRAME_TO_POST_PROCESS_QUERY);
+        // self.context.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::MAIN_FRAME_TO_POST_PROCESS_QUERY);
 
         // execute bloom downsample passes
-        self.device.cmd_bind_pipeline(
+        self.context.device.cmd_bind_pipeline(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
-            self.compute_pipelines[COMPUTE_POST_PROCESS][BLOOM_DOWNSAMPLE_ENTRY_POINT],
+            self.context.compute_pipelines[COMPUTE_POST_PROCESS][BLOOM_DOWNSAMPLE_ENTRY_POINT],
         );
 
         // there is no need to go down to the largest mip since we will be sampling from a smaller mip anyways
         let minimum_upsampling_mip = 2; 
 
-        for mip in 0..(render_targets.bloom_mip_image_views.len() as u32-1) {
+        for mip in 0..(self.render_targets.bloom_mip_image_views.len() as u32-1) {
             // no need to pipeline barrier for the first pass, as we just waited for the render texture image to finish right before this
             if mip > 0 {
                 // wait on previous mip level to be done
@@ -1808,13 +1415,13 @@ impl InternalApp {
                     .dst_access_mask(vk::AccessFlags2::SHADER_READ)
                     .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
                     .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                    .src_queue_family_index(self.queue_family_index)
-                    .dst_queue_family_index(self.queue_family_index)
-                    .image(render_targets.bloom_image)
+                    .src_queue_family_index(queue_family_index)
+                    .dst_queue_family_index(queue_family_index)
+                    .image(self.render_targets.bloom_image)
                     .subresource_range(previous_mip_level_subresource_range);
                 let barriers = [previous_mip_image_memory_barrier];
                 let dep = vk::DependencyInfo::default().image_memory_barriers(&barriers);
-                self.device.cmd_pipeline_barrier2(cmd, &dep);
+                self.context.device.cmd_pipeline_barrier2(cmd, &dep);
             }
             
             
@@ -1829,8 +1436,8 @@ impl InternalApp {
 
             //log::info!("{:?}", downsample_dispatch_push_constants);
 
-            self.device.cmd_push_constants(cmd, self.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&downsample_dispatch_push_constants));
-            self.device.cmd_dispatch(cmd, next_mip_size.x.div_ceil(8), next_mip_size.y.div_ceil(8), 1);
+            self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&downsample_dispatch_push_constants));
+            self.context.device.cmd_dispatch(cmd, next_mip_size.x.div_ceil(8), next_mip_size.y.div_ceil(8), 1);
         }
 
         let full_passes_bloom = vk::ImageMemoryBarrier2::default()
@@ -1840,24 +1447,24 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
-            .image(render_targets.bloom_image)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
+            .image(self.render_targets.bloom_image)
             .subresource_range(vk::ImageSubresourceRange::default().level_count(vk::REMAINING_MIP_LEVELS).layer_count(1).aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).base_array_layer(0));
         let image_memory_barriers = [full_passes_bloom];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);
+        self.context.device.cmd_pipeline_barrier2(cmd, &dep);
 
         // execute bloom upsample passes
-        self.device.cmd_bind_pipeline(
+        self.context.device.cmd_bind_pipeline(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
-            self.compute_pipelines[COMPUTE_POST_PROCESS][BLOOM_UPSAMPLE_ENTRY_POINT],
+            self.context.compute_pipelines[COMPUTE_POST_PROCESS][BLOOM_UPSAMPLE_ENTRY_POINT],
         );
 
-        for mip in (minimum_upsampling_mip..(render_targets.bloom_mip_image_views.len() as u32 - 1)).rev() {
+        for mip in (minimum_upsampling_mip..(self.render_targets.bloom_mip_image_views.len() as u32 - 1)).rev() {
             // no need to pipeline barrier for the very first pass (we did a full pipeline barrier for the entire bloom image right before this)
-            if mip != render_targets.bloom_mip_image_views.len() as u32 - 2 {
+            if mip != self.render_targets.bloom_mip_image_views.len() as u32 - 2 {
                 // wait on previous mip level to be done
                 let previous_mip_level_subresource_range = vk::ImageSubresourceRange::default()
                     .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -1872,13 +1479,13 @@ impl InternalApp {
                     .dst_access_mask(vk::AccessFlags2::SHADER_READ)
                     .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
                     .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                    .src_queue_family_index(self.queue_family_index)
-                    .dst_queue_family_index(self.queue_family_index)
-                    .image(render_targets.bloom_image)
+                    .src_queue_family_index(queue_family_index)
+                    .dst_queue_family_index(queue_family_index)
+                    .image(self.render_targets.bloom_image)
                     .subresource_range(previous_mip_level_subresource_range);
                 let barriers = [previous_mip_image_memory_barrier];
                 let dep = vk::DependencyInfo::default().image_memory_barriers(&barriers);
-                self.device.cmd_pipeline_barrier2(cmd, &dep);
+                self.context.device.cmd_pipeline_barrier2(cmd, &dep);
             }
             
             
@@ -1893,8 +1500,8 @@ impl InternalApp {
 
             //log::info!("{:?}", upsample_dispatch_push_constants);
 
-            self.device.cmd_push_constants(cmd, self.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&upsample_dispatch_push_constants));
-            self.device.cmd_dispatch(cmd, next_mip_size.x.div_ceil(8), next_mip_size.y.div_ceil(8), 1);
+            self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&upsample_dispatch_push_constants));
+            self.context.device.cmd_dispatch(cmd, next_mip_size.x.div_ceil(8), next_mip_size.y.div_ceil(8), 1);
         }
 
         let entire_bloom_image = vk::ImageMemoryBarrier2::default()
@@ -1904,9 +1511,9 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_READ)
             .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
             .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
-            .image(render_targets.bloom_image)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
+            .image(self.render_targets.bloom_image)
             .subresource_range(vk::ImageSubresourceRange::default().level_count(vk::REMAINING_MIP_LEVELS).layer_count(1).aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).base_array_layer(0));
         let swapchain_image_undefined_to_blit_dst_layout_transition = vk::ImageMemoryBarrier2::default()
             .old_layout(vk::ImageLayout::UNDEFINED)
@@ -1915,39 +1522,39 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::SHADER_WRITE)
             .src_stage_mask(vk::PipelineStageFlags2::NONE)
             .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(swapchain_image)
             .subresource_range(subresource_range);
         let image_memory_barriers = [entire_bloom_image, swapchain_image_undefined_to_blit_dst_layout_transition];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);     
+        self.context.device.cmd_pipeline_barrier2(cmd, &dep);     
 
-        self.device.cmd_bind_pipeline(
+        self.context.device.cmd_bind_pipeline(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
-            self.compute_pipelines[COMPUTE_POST_PROCESS][WRITE_SWAPCHAIN_IMAGE_ENTRY_POINT],
+            self.context.compute_pipelines[COMPUTE_POST_PROCESS][WRITE_SWAPCHAIN_IMAGE_ENTRY_POINT],
         );
 
         // have to re-push the constants since the bloom passes have their own constants
-        self.device.cmd_push_constants(
+        self.context.device.cmd_push_constants(
             cmd,
-            self.main_pipeline_layout,
+            self.context.main_pipeline_layout,
             vk::ShaderStageFlags::ALL,
             0,
             bytes_of(&push_constants)
         );
 
         // have to re-push the constants since the bloom passes have their own constants
-        self.device.cmd_push_constants(
+        self.context.device.cmd_push_constants(
             cmd,
-            self.main_pipeline_layout,
+            self.context.main_pipeline_layout,
             vk::ShaderStageFlags::ALL,
             0,
             bytes_of(&push_constants)
         );
 
-        self.device.cmd_dispatch(cmd, window_size_no_downscale.x.div_ceil(8), window_size_no_downscale.y.div_ceil(8), 1);
+        self.context.device.cmd_dispatch(cmd, window_size_no_downscale.x.div_ceil(8), window_size_no_downscale.y.div_ceil(8), 1);
         
         let blit_dst_to_present_layout_transition = vk::ImageMemoryBarrier2::default()
             .old_layout(vk::ImageLayout::GENERAL)
@@ -1956,165 +1563,94 @@ impl InternalApp {
             .dst_access_mask(vk::AccessFlags2::NONE)
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .dst_stage_mask(vk::PipelineStageFlags2::NONE)
-            .src_queue_family_index(self.queue_family_index)
-            .dst_queue_family_index(self.queue_family_index)
+            .src_queue_family_index(queue_family_index)
+            .dst_queue_family_index(queue_family_index)
             .image(swapchain_image)
             .subresource_range(subresource_range);
 
         let image_memory_barriers = [blit_dst_to_present_layout_transition];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.device.cmd_pipeline_barrier2(cmd, &dep);
+        self.context.device.cmd_pipeline_barrier2(cmd, &dep);
 
         
-        self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::ENTIRE_FRAME_QUERY_FINISH);
-        self.device.end_command_buffer(cmd).unwrap();
+        // self.context.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::ENTIRE_FRAME_QUERY_FINISH);
+        self.context.device.end_command_buffer(cmd).unwrap();
         let now = Instant::now();
         self.last_frame_cpu_cmd_record_duration = now - cpu_cmd_record_start;
 
-        let cmds = [cmd];
-        let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
-        let submit_info = vk::SubmitInfo::default()
-            .command_buffers(&cmds)
-            .signal_semaphores(&render_finished_semaphore)
-            .wait_dst_stage_mask(&wait_masks)
-            .wait_semaphores(&present_complete_semaphores);
+        let suboptimal = self.context.present(crate::context::SwapchainPresentInfo {
+            render_finished_semaphore,
+            per_frame_data,
+            acquired_swapchain_image_index,
+            frame_in_flight_index,
+        }, &mut self.frame_count);
 
-        self.device
-            .queue_submit(self.queue, &[submit_info], end_fence)
-            .unwrap();
-
-        let swapchains = [self.swapchain];
-        let indices = [acquired_swapchain_image_index];
-        let present_info = vk::PresentInfoKHR::default()
-            .swapchains(&swapchains)
-            .image_indices(&indices)
-            .wait_semaphores(&render_finished_semaphore);
-
-        let suboptimal = self.swapchain_loader
-            .queue_present(self.queue, &present_info)
-            .unwrap();
-
-        // self.device.wait_for_fences(&[end_fence], true, u64::MAX).unwrap();
-        
-        self.frame_count += 1;
-        if suboptimal {
+        if suboptimal { 
             self.recreate_swapchain();
         }
     }
 
     pub unsafe fn destroy(mut self) {
-        self.device.device_wait_idle().unwrap();
-
-        let mut allocator = self.allocator.lock().unwrap();
+        self.context.device.device_wait_idle().unwrap();
+        let mut allocator = self.context.allocator.lock().unwrap();
+        
 
         // self.scene.destroy(&self.device, &self.acceleration_structure_device, &mut self.allocator);
-        self.terrain.destroy(&self.acceleration_structure_device, &self.device, &mut allocator);
+        self.terrain.destroy(&self.context.acceleration_structure_device, &self.context.device, &mut allocator);
         log::info!("destroyed scene");
 
-        self.materials_buffer.destroy(&self.device, &mut allocator);
+        self.materials_buffer.destroy(&self.context.device, &mut allocator);
         for material in self.materials {
-            material.destroy(&self.device, &mut allocator);
+            material.destroy(&self.context.device, &mut allocator);
         }
         
         for model in self.models {
-            model.destroy(&self.acceleration_structure_device, &self.device, &mut allocator);
+            model.destroy(&self.context.acceleration_structure_device, &self.context.device, &mut allocator);
         }
-        
-        
-        for (_, graphic_pipeline) in self.graphics_pipelines {
-            graphic_pipeline.destroy(&self.device);
-        }
-        log::info!("destroyed graphic pipelines");
-
-        for (_, compute_pipeline) in self.compute_pipelines {
-            compute_pipeline.destroy(&self.device);
-        }
-        log::info!("destroyed compute pipelines");
-                
-        self.skybox.destroy(&self.device, &mut allocator);
+               
+        self.skybox.destroy(&self.context.device, &mut allocator);
         log::info!("destroyed skybox");
 
-        self.uniform_buffer.destroy(&self.device, &mut allocator);
+        self.uniform_buffer.destroy(&self.context.device, &mut allocator);
         log::info!("destroyed per frame uniform buffer");    
         
-        self.debug_text.destroy(&self.device, &mut allocator);
+        self.debug_text.destroy(&self.context.device, &mut allocator);
         log::info!("destroyed debug text buffer");
 
-        
-        self.counters_of_various_types.destroy(&self.device, &mut allocator);
+        self.counters_of_various_types.destroy(&self.context.device, &mut allocator);
         log::info!("destroyed various counters");
 
-
-        log::info!("waiting for all frame in flight fences...");
-        let fences = self.frames_in_flight.iter().map(|x| x.end_fence).collect::<Vec<_>>();
-        self.device
-            .wait_for_fences(&fences, true, u64::MAX)
-            .unwrap();
-        for frame in self.frames_in_flight.into_iter() {
-            frame.destroy_everything(&self.device, self.pool, &mut allocator);
-        }
-        for sem in self.render_finished_semaphores {
-            self.device.destroy_semaphore(sem, None);
-        }
-
-        self.render_targets_data.destroy_rt_images_and_image_views(&self.device, &mut allocator);
+        self.render_targets.destroy_rt_images_and_image_views(&self.context.device, &mut allocator);
         log::info!("destroyed const descriptor sets");
 
-        for swapchain_image_view in self.swapchain_image_views {
-            self.device.destroy_image_view(swapchain_image_view, None);
-        }
-        self.swapchain_loader
-            .destroy_swapchain(self.swapchain, None);
-        log::info!("destroyed swapchain");
-
-        self.tlas.destroy(&self.acceleration_structure_device, &self.device, &mut allocator);
+        self.tlas.destroy(&self.context.acceleration_structure_device, &self.context.device, &mut allocator);
         log::info!("destroyed TLAS");
 
-        self.surface_loader.destroy_surface(self.surface_khr, None);
-        log::info!("destroyed surface");
+        for frame_in_flight in self.context.frames_in_flight.iter_mut() {
+            let per_frame_data = frame_in_flight.as_mut().unwrap();
 
-        self.samplers.destroy_samplers(&self.device);
-        log::info!("destroyed samplers");
-
-        self.device.destroy_command_pool(self.pool, None);
-        log::info!("destroyed cmd pool");
-        
-        self.device.destroy_descriptor_set_layout(self.main_descriptor_set_layout, None);
-        log::info!("destroyed bindless descriptor set layout");
-        
-        self.device.destroy_descriptor_pool(self.descriptor_pool, None);
-        log::info!("destroyed descriptor pool");
-
-        self.device.destroy_pipeline_layout(self.main_pipeline_layout, None);
-        log::info!("destroyed bindless pipeline layout");
-
-        drop(allocator);
-        let allocator = self.allocator.into_inner().unwrap();
-        drop(allocator);
-
-        self.device.destroy_device(None);
-        log::info!("destroyed device");
-
-        if let Some((inst, debug_messenger)) = self.debug {
-            inst.destroy_debug_utils_messenger(debug_messenger, None);
-            log::info!("destroyed debug utils messenger");
+            let chunk_generation = per_frame_data.other_data.remove(&TypeId::of::<crate::terrain::PerFrameChunkGenerationData>()).unwrap();
+            let chunk_generation = chunk_generation.downcast::<crate::terrain::PerFrameChunkGenerationData>().unwrap();
+            chunk_generation.destroy(&self.context.device, self.context.pool, &mut allocator);
         }
 
-        self.instance.destroy_instance(None);
-        log::info!("destroyed instance");
-
-        drop(self.entry); // DO NOT REMOVE ENTRY FROM STRUCT. NEEDED!!!
-        log::info!("everything is done!");
+        drop(allocator);
+        
+        self.context.destroy();
     }
 }
 
-fn create_pipeline_create_settings(args: &crate::Args) -> Vec<pipeline::PipelineCreateSettings> {
-    let spec_constants_bitflags = if args.readback_performance_queries { 1u32 } else { 0 };
+
+pub fn create_pipeline_create_settings(
+    readback_performance_queries: bool,
+    downscale_factor: u32,
+) -> Vec<pipeline::PipelineCreateSettings> {
+    let spec_constants_bitflags = if readback_performance_queries { 1u32 } else { 0 };
     
     let spec_constants = vec![
         spec_constants_bitflags,
         skybox::SKYBOX_RESOLUTION, skybox::CLOUDS_RESOLUTION, skybox::AMBIENT_SKYBOX_RESOLUTION,
-        args.downscale_factor,
+        downscale_factor,
         scene::VXGI_TEXTURE_SIZE
     ];
     

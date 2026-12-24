@@ -1,7 +1,7 @@
 
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
-use crate::{buffer::{MIN_BUFFER_ALIGNMENT, create_buffer_with_location_with_flags_super}, renderer::GraphicsContext};
+use crate::{buffer::{MIN_BUFFER_ALIGNMENT, create_buffer_with_location_with_flags_super, create_buffer_with_location_with_flags_temporary}, context::GraphicsContext};
 use super::{Buffer, create_buffer_gpu_with_flags_super};
 
 
@@ -83,43 +83,57 @@ pub unsafe fn write_with_scratch_buffer_safer(
 
 
 pub unsafe fn begin_buffer_writer(ctx: &GraphicsContext) -> ScratchBuffer {
-    ScratchBuffer::new(ctx)
+    ScratchBuffer::new(
+        &ctx.device,
+        &ctx.allocator,
+        &ctx.debug_marker
+    )
 }
 
-pub unsafe fn end_buffer_writer(ctx: &GraphicsContext<'_>, writer: ScratchBuffer) {
+pub unsafe fn end_buffer_writer(ctx: &GraphicsContext, writer: ScratchBuffer) {
     let mut lock = ctx.allocator.lock().unwrap();
-    writer.destroy(ctx.device, &mut lock);
+    writer.destroy(&ctx.device, &mut lock);
+}
+
+#[derive(Default)]
+pub struct ScratchBufferStats {
+    pub largest_allocation_ever: usize,
+    pub last_frame_allocation_size: usize,
 }
 
 // TODO: scratch buffer writes don't necessarily need to take in &[u8], they could take in iterators as well
+// TODO: scratch buffers should be sparsely allocated. no need to pre-allocate 256 mB, we can allocate the scratch buffer chunks in segments of 16 mB instead or something like that.
+// should completely remedy scratch buffer overruns
 pub struct ScratchBuffer {
     pub buffer: vk::Buffer,
     pub allocation: Allocation,
     pub base_address: u64,
     pub bytes_written: usize,
+    pub stats: ScratchBufferStats,
 }
 
 impl ScratchBuffer {
-    pub unsafe fn new(ctx: &GraphicsContext) -> Self {
-        let Buffer {
-            buffer,
-            allocation,
-            address,
-            size,
-        } = create_buffer_with_location_with_flags_super(
-            ctx,
+    pub unsafe fn new(
+        device: &ash::Device,
+        allocator: &std::sync::Mutex<gpu_allocator::vulkan::Allocator>,
+        debug_marker: &crate::debug::DebugMarker,
+    ) -> Self {
+        let (buffer, allocation, base_address) = create_buffer_with_location_with_flags_temporary(
+            device,
+            allocator,
+            debug_marker,
             SCRATCH_BUFFER_SIZE,
             "scratch buffer",
-            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR,
+            vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR | vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
             gpu_allocator::MemoryLocation::CpuToGpu
         );
 
         ScratchBuffer {
             buffer,
-            base_address: address,
-            
+            base_address,            
             bytes_written: 0,
             allocation,
+            stats: ScratchBufferStats::default()
         }
     }
 
@@ -129,6 +143,8 @@ impl ScratchBuffer {
     }
 
     pub unsafe fn begin_of_cmd_recording(&mut self, queue_family_index: u32, device: &ash::Device, cmd: vk::CommandBuffer) {
+        self.stats.last_frame_allocation_size = self.bytes_written;
+
         self.bytes_written = 0;
         let barrier = vk::BufferMemoryBarrier2::default()
             .buffer(self.buffer)
@@ -157,6 +173,8 @@ impl ScratchBuffer {
 
         let prev = self.bytes_written;
         self.bytes_written += bytes.len();
+
+        self.stats.largest_allocation_ever = self.stats.largest_allocation_ever.max(bytes.len());
         
         WrittenBytes {
             buffer_device_address_start: self.base_address + prev as u64,
@@ -181,6 +199,8 @@ impl ScratchBuffer {
 
         let prev = bytes_written_aligned as u64;
         self.bytes_written = bytes_written_aligned + bytes.len();
+
+        self.stats.largest_allocation_ever = self.stats.largest_allocation_ever.max(bytes.len());
         
         WrittenBytes {
             buffer_device_address_start: self.base_address + prev as u64,

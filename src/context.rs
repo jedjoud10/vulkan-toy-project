@@ -1,0 +1,809 @@
+use ash::vk;
+use bytemuck::Pod;
+use bytemuck::Zeroable;
+use bytemuck::bytes_of;
+use bytemuck::cast_slice;
+use bytesize::ByteSize;
+use crossbeam::epoch::Owned;
+use rand::RngExt;
+use rand::SeedableRng;
+use rayon::iter::IntoParallelIterator;
+use rayon::iter::ParallelExtend;
+use rayon::iter::ParallelIterator;
+use smallvec::SmallVec;
+use crate::material::GpuMaterialInfo;
+use crate::model;
+use crate::ray_tracing;
+use crate::pipeline::ComputePipelines;
+use crate::pipeline::GraphicsPipelines;
+use crate::scene;
+use crate::texture_3d;
+use crate::query_pool_statistics;
+use crate::debug_text;
+use crate::input::Button;
+use crate::input::Input;
+use crate::material::Material;
+use crate::movement::Movement;
+use crate::per_frame_data;
+use crate::physical_device::PhysicalDeviceAndScore;
+use crate::samplers;
+use crate::query_pool_statistics::QueryPoolStatistics;
+use crate::shader_compiler;
+use crate::utils::index_to_offset;
+use crate::utils::offset_to_index;
+use crate::terrain;
+use winit::event::MouseButton;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::time::Duration;
+use std::time::Instant;
+use std::fmt::Write;
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::KeyCode;
+use winit::raw_window_handle::HasDisplayHandle;
+use winit::window::Window;
+
+use crate::swapchain;
+use crate::pipeline;
+use crate::skybox;
+use crate::buffer;
+use crate::instance;
+use crate::physical_device;
+use crate::device;
+use crate::debug;
+use crate::others;
+use crate::per_frame_data::PerFrameData;
+use crate::render_targets_data::RenderTargetsData;
+
+pub type GraphicsContext = InnerGraphicsContext;
+
+pub struct ContextSettings {
+    pub log_alloc_leaks_on_shutdown: bool,
+
+    // TODO: this represents the pipelines that must compiled, so ideally, don't need to specify this at the start; should be able to create pipelines whenever needed 
+    pub pipeline_settings: Vec<pipeline::PipelineCreateSettings>,
+    pub frames_in_flight: u32,
+}
+
+impl ContextSettings {
+    fn testing() -> ContextSettings {
+        Self::default()
+    }
+}
+
+impl Default for ContextSettings {
+    fn default() -> Self {
+        Self {
+            log_alloc_leaks_on_shutdown: false,
+            pipeline_settings: vec![],
+            frames_in_flight: 3
+        }
+    }
+}
+
+pub struct SurfaceSwapchainContext {
+    window: Arc<Window>,
+    surface_loader: ash::khr::surface::Instance,
+    surface_khr: vk::SurfaceKHR,
+    swapchain_format: vk::Format,
+    swapchain_loader: ash::khr::swapchain::Device,
+    swapchain: vk::SwapchainKHR,
+    swapchain_images: Vec<vk::Image>,
+    swapchain_image_views: Vec<vk::ImageView>,
+    render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
+}
+
+
+pub struct FrameInFlightAcquireInfo {
+    pub frame_in_flight_index: usize,
+    pub per_frame_data: per_frame_data::PerFrameData,
+    pub wait_fence_duration: std::time::Duration,
+}
+
+pub struct FrameInFlightPresentInfo {
+    pub per_frame_data: per_frame_data::PerFrameData,
+    pub frame_in_flight_index: usize,
+}
+
+pub struct SwapchainAcquireInfo {
+    pub swapchain_image: vk::Image,
+    pub swapchain_image_view: vk::ImageView,
+    pub render_finished_semaphore: vk::Semaphore,
+    pub acquired_swapchain_image_index: usize,
+    pub frame_in_flight_index: usize,
+    pub per_frame_data: per_frame_data::PerFrameData,
+    pub acquire_swapchain_duration: std::time::Duration,
+    pub wait_fence_duration: std::time::Duration,
+}
+
+pub struct SwapchainPresentInfo {
+    pub render_finished_semaphore: vk::Semaphore,
+    pub per_frame_data: per_frame_data::PerFrameData,
+    pub acquired_swapchain_image_index: usize,
+    pub frame_in_flight_index: usize,
+}
+
+
+// SAFETY: the end-user MUST make sure that all resources are dropped before the graphics context is dropped, otherwise resources will be leaked
+// the user will be responsible for making sure that resources only live for as long as the context, we could make this a requirement using lifetimes, but since we are using one global graphics context ('static), that defeats the point
+// we don't want to clutter the entire app with lifetimes for each resource 
+// TODO: use allocation function callback to keep track of leaked Vulkan objects
+pub struct InnerGraphicsContext {
+    pub entry: ash::Entry,
+    pub device: ash::Device,
+    pub pool: vk::CommandPool,
+    pub queue: vk::Queue,
+    pub queue_family_index: u32,
+    pub mesh_shader_device: ash::ext::mesh_shader::Device,
+    pub extended_dynamic_state3_device: ash::ext::extended_dynamic_state3::Device,
+    pub acceleration_structure_device: ash::khr::acceleration_structure::Device,
+    pub host_image_copy_device: ash::ext::host_image_copy::Device,
+    
+    pub allocator: Mutex<gpu_allocator::vulkan::Allocator>,
+    pub main_descriptor_set_layout: vk::DescriptorSetLayout,
+    pub main_pipeline_layout: vk::PipelineLayout,
+    pub descriptor_pool: vk::DescriptorPool,
+    
+    pub instance: ash::Instance,
+    pub physical_device: vk::PhysicalDevice,
+    
+    pub debug_marker: debug::DebugMarker,
+    pub debug_messenger: Option<(
+        ash::ext::debug_utils::Instance,
+        vk::DebugUtilsMessengerEXT
+    )>,
+
+    pub samplers: samplers::Samplers,
+
+    pub surface_swapchain: Option<SurfaceSwapchainContext>,
+    pub frames_in_flight: Vec<Option<PerFrameData>>,
+    // render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
+        
+    pub graphics_pipelines: GraphicsPipelines,
+    pub compute_pipelines: ComputePipelines,
+    pub recompiler: pipeline::DedicatedPipelineRecompiler,
+    
+    pub timestamp_period: f32,    
+}
+
+pub struct SurfaceSettings {
+    pub raw_display_handle: raw_window_handle::RawDisplayHandle,
+    pub window: Arc<Window>
+}
+
+impl InnerGraphicsContext {
+    pub unsafe fn new(
+        surface_settings: Option<SurfaceSettings>,
+        context_settings: ContextSettings
+    ) -> Self {
+        let entry = ash::Entry::load().unwrap();
+
+        #[cfg(debug_assertions)]
+        let running_cfg_debug_assertions = true;
+
+        #[cfg(not(debug_assertions))]
+        let running_cfg_debug_assertions = false;
+
+        let debug_stuff = running_cfg_debug_assertions;
+        let instance = instance::create_instance(&entry, surface_settings.as_ref().map(|surface_settings| surface_settings.raw_display_handle), debug_stuff);
+        log::info!("created instance");
+        let debug_messenger = debug::create_debug_messenger(&entry, &instance, debug_stuff).inspect(|_x| {
+            log::info!("created debug utils messenger");
+        });
+
+
+        let surface_data = surface_settings.as_ref().map(|surface_settings| {
+            log::info!("created surface");
+            others::create_surface(&instance, &entry, &surface_settings.window)
+        });
+
+        let mut physical_device_candidates = instance
+            .enumerate_physical_devices()
+            .unwrap()
+            .into_iter()
+            .filter_map(|physical_device| {
+                physical_device::get_physical_device_score(
+                    physical_device,
+                    &instance,
+                    &surface_data
+                )
+            })
+            .collect::<Vec<PhysicalDeviceAndScore>>();
+        physical_device_candidates.sort_by_key(|tmp| tmp.score);
+
+        if physical_device_candidates.is_empty() {
+            log::error!("no physical device was chosen!");
+            panic!();
+        }
+        
+        let PhysicalDeviceAndScore {
+            physical_device,
+            intermediates,
+            ..
+        } = physical_device_candidates.pop().unwrap();
+
+        let mut physical_device_properties = vk::PhysicalDeviceProperties2::default();
+        instance.get_physical_device_properties2(physical_device, &mut physical_device_properties);
+        let physical_device_name = physical_device_properties.properties.device_name_as_c_str().unwrap().to_str().unwrap();
+
+        log::info!("selected physical device \"{}\"", physical_device_name);
+
+        let (device, queue_family_index, queue) = device::create_device_and_queue(
+            &instance,
+            physical_device,
+            &surface_data,
+            intermediates,
+        );
+        log::info!("created device and fetched main queue");
+
+        let mesh_shader_device = ash::ext::mesh_shader::Device::new(&instance, &device);
+        let extended_dynamic_state3_device = ash::ext::extended_dynamic_state3::Device::new(&instance, &device);
+        let acceleration_structure_device = ash::khr::acceleration_structure::Device::new(&instance, &device);
+        let host_image_copy_device = ash::ext::host_image_copy::Device::new(&instance, &device);
+
+        let debug_marker = debug_messenger.is_some().then(|| {
+            let device = debug::create_debug_marker(&instance, &device);
+            log::info!("created debug marker object");
+            device
+        });
+
+        let allocator =
+            gpu_allocator::vulkan::Allocator::new(&gpu_allocator::vulkan::AllocatorCreateDesc {
+                instance: instance.clone(),
+                device: device.clone(),
+                physical_device,
+                debug_settings: gpu_allocator::AllocatorDebugSettings {
+                    log_leaks_on_shutdown: context_settings.log_alloc_leaks_on_shutdown,
+                    log_frees: false,
+                    ..Default::default()
+                },
+                buffer_device_address: true,
+                allocation_sizes: gpu_allocator::AllocationSizes::default(),
+            })
+            .unwrap();
+        log::info!("created gpu allocator");
+
+        let pool_create_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(queue_family_index)
+            .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+        let command_pool = device.create_command_pool(&pool_create_info, None).unwrap();
+        log::info!("created cmd pool");
+
+        let (descriptor_pool, main_descriptor_set_layout) = others::create_descriptor_pool_and_bindless_descriptor_set(&device, &debug_marker);
+
+        let main_pipeline_layout = pipeline::create_bindless_pipeline_layout(&device, &debug_marker, main_descriptor_set_layout);
+        log::info!("created bindless pipeline layout");
+
+        let recompilation_context = pipeline::PipelineCompilationContext {
+            device: device.clone(),
+            debug_marker: debug_marker.clone(),
+            main_pipeline_layout: main_pipeline_layout.clone(),
+        };
+
+        let settings = context_settings.pipeline_settings;
+        let mut recompiler = pipeline::spool_up_dedicated_compilation_thread(settings, recompilation_context);
+        recompiler.request();
+
+        let samplers = samplers::Samplers::create_samplers(&device);
+        log::info!("created samplers");        
+
+        let allocator = Mutex::new(allocator);
+        
+        let frames_in_flight = context_settings.frames_in_flight;
+        let create_present_complete_semaphore = surface_data.is_some();
+        let frames_in_flight = (0..(frames_in_flight)).into_iter().map(|_| {
+            Some(PerFrameData::create_per_frame_data(
+                &device,
+                &allocator,
+                descriptor_pool,
+                command_pool,
+                main_descriptor_set_layout,
+                &debug_marker,
+                true
+            ))
+        }).collect::<Vec<Option<PerFrameData>>>();
+        log::info!("created {} frames in flight structures", frames_in_flight.len());
+
+        let timestamp_period = physical_device_properties.properties.limits.timestamp_period;
+
+
+        // let tesselation_buffer = tesselation::precompute_tesselation_buffer(&mut ctx);
+        // let debug_text = debug_text::DebugText::new(&mut ctx);
+
+
+        // force to wait for pipeline compilation to finish
+        let mut graphics_pipelines: HashMap<&str, pipeline::GenericGraphicsPipeline> = Default::default();
+        let mut compute_pipelines: HashMap<&str, pipeline::GenericComputePipeline> = Default::default();
+        recompiler.wait(&mut graphics_pipelines, &mut compute_pipelines);
+
+        let surface_swapchain = surface_data.map(|(surface_loader, surface_khr)| {
+            let extent = vk::Extent2D {
+                width: 800,
+                height: 600,
+            };
+
+            // let (swapchain_loader, format) = swapchain::create_swapchain_device_find_format(&instance, &surface_loader, surface_khr, physical_device, &device);
+
+            let (swapchain_loader, swapchain, swapchain_images, swapchain_image_views, swapchain_format) = swapchain::create_swapchain(
+                &instance,
+                &surface_loader,
+                surface_khr,
+                physical_device,
+                &device,
+                extent,
+                &debug_marker,
+                None,
+            );
+            log::info!("created swapchain with {} images", swapchain_images.len());
+
+            let render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]> = (0..swapchain::SWAPCHAIN_IMAGES).into_iter().map(|_| {
+                device.create_semaphore(&Default::default(), None).unwrap()
+            }).collect::<SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>>();
+            
+            SurfaceSwapchainContext {
+                window: surface_settings.as_ref().unwrap().window.clone(),
+                render_finished_semaphores,
+                surface_loader,
+                surface_khr,
+                swapchain_format,
+                swapchain_loader,
+                swapchain,
+                swapchain_images,
+                swapchain_image_views,
+            }
+        });
+
+        Self {
+            entry,
+            device,
+            pool: command_pool,
+            queue,
+            queue_family_index,
+            mesh_shader_device,
+            extended_dynamic_state3_device,
+            acceleration_structure_device,
+            host_image_copy_device,
+            allocator,
+            debug_marker,
+            main_descriptor_set_layout,
+            main_pipeline_layout,
+            descriptor_pool,
+            samplers,
+            instance,
+            physical_device,
+            debug_messenger,
+            surface_swapchain,
+            graphics_pipelines,
+            compute_pipelines,
+            recompiler,
+            timestamp_period,
+            frames_in_flight,
+        }
+    }
+}
+
+impl InnerGraphicsContext {
+    pub unsafe fn destroy(mut self) {
+        self.device.device_wait_idle().unwrap();
+
+        let mut allocator = self.allocator.lock().unwrap();
+        
+        for (_, graphic_pipeline) in self.graphics_pipelines {
+            graphic_pipeline.destroy(&self.device);
+        }
+        log::info!("destroyed graphic pipelines");
+
+        for (_, compute_pipeline) in self.compute_pipelines {
+            compute_pipeline.destroy(&self.device);
+        }
+        log::info!("destroyed compute pipelines");
+                
+        log::info!("waiting for all frame in flight fences...");
+        let fences = self.frames_in_flight.iter().map(|x| x.as_ref().unwrap().end_fence).collect::<Vec<_>>();
+        self.device
+            .wait_for_fences(&fences, true, u64::MAX)
+            .unwrap();
+        for frame in self.frames_in_flight.into_iter() {
+            frame.unwrap().destroy_everything(&self.device, self.pool, &mut allocator);
+        }
+
+        drop(allocator);
+        
+        
+
+        if let Some(SurfaceSwapchainContext {
+            surface_loader,
+            surface_khr,
+            swapchain_format,
+            swapchain_loader,
+            swapchain,
+            swapchain_images,
+            swapchain_image_views,
+            render_finished_semaphores,
+            ..
+        }) = self.surface_swapchain {
+            for sem in render_finished_semaphores {
+                self.device.destroy_semaphore(sem, None);
+            }
+            log::info!("destroyed render finished semaphores");
+
+            for swapchain_image_view in swapchain_image_views {
+                self.device.destroy_image_view(swapchain_image_view, None);
+            }
+            swapchain_loader.destroy_swapchain(swapchain, None);
+            log::info!("destroyed swapchain");
+
+            surface_loader.destroy_surface(surface_khr, None);
+            log::info!("destroyed surface");
+        }
+
+        self.samplers.destroy_samplers(&self.device);
+        log::info!("destroyed samplers");
+
+        self.device.destroy_command_pool(self.pool, None);
+        log::info!("destroyed cmd pool");
+        
+        self.device.destroy_descriptor_set_layout(self.main_descriptor_set_layout, None);
+        log::info!("destroyed bindless descriptor set layout");
+        
+        self.device.destroy_descriptor_pool(self.descriptor_pool, None);
+        log::info!("destroyed descriptor pool");
+
+        self.device.destroy_pipeline_layout(self.main_pipeline_layout, None);
+        log::info!("destroyed bindless pipeline layout");
+
+        let allocator = self.allocator.into_inner().unwrap();
+
+        // TODO: check for vulkan object leaks
+
+        drop(allocator);
+
+        self.device.destroy_device(None);
+        log::info!("destroyed device");
+
+        if let Some((inst, debug_messenger)) = self.debug_messenger {
+            inst.destroy_debug_utils_messenger(debug_messenger, None);
+            log::info!("destroyed debug utils messenger");
+        }
+
+        self.instance.destroy_instance(None);
+        log::info!("destroyed instance");
+
+        drop(self.entry); // DO NOT REMOVE ENTRY FROM STRUCT. NEEDED!!!
+        log::info!("everything is done!");
+    }
+
+    pub unsafe fn try_recreate_swapchain(&mut self) {
+        if let Some(swapchain_surface_data) = self.surface_swapchain.as_mut() {
+            let SurfaceSwapchainContext {
+                window,
+                surface_loader,
+                surface_khr,
+                swapchain_format,
+                swapchain_loader,
+                swapchain,
+                swapchain_images,
+                swapchain_image_views,
+                render_finished_semaphores,
+            } = swapchain_surface_data;
+
+            let window = window.clone();
+            
+            log::warn!("recreating swapchain");
+            // self.was_resized = false;
+            self.device.device_wait_idle().unwrap();
+
+            let width = window.inner_size().width;
+            let height = window.inner_size().height;
+            
+            let extent = vk::Extent2D { width, height };
+
+            // recreate swapchain (pass in old swapchain as well) 
+            let (new_swapchain_loader, new_swapchain, new_swapchain_images, new_swapchain_image_views, new_swapchain_format) = swapchain::create_swapchain(
+                &self.instance,
+                &surface_loader,
+                *surface_khr,
+                self.physical_device,
+                &self.device,
+                extent,
+                &self.debug_marker,
+                Some(*swapchain)
+            );
+
+            // destroy old swapchain and image views...
+            swapchain_loader.destroy_swapchain(*swapchain, None);
+            for swapchain_image_view in swapchain_image_views.iter() {
+                self.device.destroy_image_view(*swapchain_image_view, None);
+            }
+
+            *swapchain_loader = new_swapchain_loader;
+            *swapchain_format = new_swapchain_format;
+            *swapchain_images = new_swapchain_images;
+            *swapchain_image_views = new_swapchain_image_views;
+            *swapchain = new_swapchain;
+
+            /*
+            let mut tmp = self.allocator.lock().unwrap();
+            self.render_targets_data.destroy_rt_images_and_image_views(&self.device, &mut tmp);
+            drop(tmp);
+            */
+
+            // self.render_targets_data.recreate_rt_images_and_image_views_and_update_descriptor_sets(&mut ctx, extent, self.args.downscale_factor);
+
+
+            for frame in self.frames_in_flight.iter_mut() {
+                let frame = frame.as_mut().unwrap();
+                
+                if let Some(present_complete_semaphore) = frame.present_complete_semaphore {
+                    self.device.destroy_semaphore(present_complete_semaphore, None);
+                    frame.present_complete_semaphore = Some(self.device.create_semaphore(&Default::default(), None).unwrap());
+                }
+            }
+
+            for render_finished_semaphore in render_finished_semaphores.iter_mut() {
+                self.device.destroy_semaphore(*render_finished_semaphore, None);
+                *render_finished_semaphore = self.device.create_semaphore(&Default::default(), None).unwrap();
+            }
+
+
+            self.device.device_wait_idle().unwrap();
+        }
+    }
+
+    pub unsafe fn acquire(
+        &mut self,
+        frame_count: &mut u64,
+        was_resized: &mut bool,
+        // mut recreate_swapchain_callback: impl FnOnce(),
+        // mut callback: impl FnOnce(),
+    ) -> Option<SwapchainAcquireInfo> {
+        let SurfaceSwapchainContext {
+            window,
+            surface_loader,
+            surface_khr,
+            swapchain_format,
+            swapchain_loader,
+            swapchain,
+            swapchain_images,
+            swapchain_image_views,
+            render_finished_semaphores
+        } = self.surface_swapchain.as_ref().unwrap();
+
+        let frame_in_flight_index = *frame_count % (self.frames_in_flight.len() as u64);
+        let frame_in_flight_index = frame_in_flight_index as usize;
+
+        let per_frame_data = self.frames_in_flight[frame_in_flight_index as usize].take().unwrap();
+        let present_complete_semaphore = per_frame_data.present_complete_semaphore.unwrap();
+        let end_fence = per_frame_data.end_fence;
+
+
+        let pre_wait_for_fence = Instant::now();
+        if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
+            log::error!("wait on fence err: {:?}", err);
+        } else {
+            // self.stats.import_data(self.frame_count, &self.device, query_pool, self.timestamp_period);
+        }
+
+        self.recompiler.try_wait(&self.device, &mut self.graphics_pipelines, &mut self.compute_pipelines);
+
+        let post_wait_for_fence = Instant::now();
+
+        let pre_acquire_swapchain = Instant::now();
+        let (acquired_swapchain_image_index, suboptimal) = swapchain_loader
+            .acquire_next_image(
+                *swapchain,
+                u64::MAX,
+                present_complete_semaphore,
+                vk::Fence::null(),
+            )
+            .unwrap();
+        let acquired_swapchain_image_index = acquired_swapchain_image_index as usize;
+        let post_acquire_swapchain = Instant::now();
+
+        let swapchain_image = swapchain_images[acquired_swapchain_image_index]; // then compose onto this...
+        let swapchain_image_view = swapchain_image_views[acquired_swapchain_image_index];
+
+        
+        if suboptimal || *was_resized {
+            log::debug!("suboptimal: {suboptimal}");
+            log::debug!("was resized: {}", was_resized);
+            
+            // recreate_swapchain_callback();
+            *was_resized = false;
+
+            // give it back, since we won't be rendering the frame
+            self.frames_in_flight[frame_in_flight_index as usize] = Some(per_frame_data);
+
+            return None;
+        }
+
+        self.device.reset_fences(&[end_fence]).unwrap();
+        let render_finished_semaphore = render_finished_semaphores[acquired_swapchain_image_index];
+
+        Some(SwapchainAcquireInfo {
+            swapchain_image,
+            swapchain_image_view,
+            render_finished_semaphore,
+            acquired_swapchain_image_index,
+            frame_in_flight_index,
+            per_frame_data,
+            acquire_swapchain_duration: post_acquire_swapchain - pre_acquire_swapchain,
+            wait_fence_duration: post_wait_for_fence - pre_wait_for_fence,
+        })
+    }
+
+    // returns true if we should recreate the swapchain immediately
+    pub unsafe fn present(&mut self, info: SwapchainPresentInfo, frame_count: &mut u64) -> bool {
+        let now = Instant::now();
+        // self.last_frame_cpu_cmd_record_duration = now - cpu_cmd_record_start;
+
+        let render_finished_semaphore = [info.render_finished_semaphore];
+        let present_complete_semaphores = [info.per_frame_data.present_complete_semaphore.unwrap()];
+
+        let cmds = [info.per_frame_data.cmd];
+        let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
+        let submit_info = vk::SubmitInfo::default()
+            .command_buffers(&cmds)
+            .signal_semaphores(&render_finished_semaphore)
+            .wait_dst_stage_mask(&wait_masks)
+            .wait_semaphores(&present_complete_semaphores);
+
+        self.device
+            .queue_submit(self.queue, &[submit_info], info.per_frame_data.end_fence)
+            .unwrap();
+
+        let swapchains = [self.surface_swapchain.as_ref().unwrap().swapchain];
+        let indices = [info.acquired_swapchain_image_index as u32];
+        let present_info = vk::PresentInfoKHR::default()
+            .swapchains(&swapchains)
+            .image_indices(&indices)
+            .wait_semaphores(&render_finished_semaphore);
+
+        let suboptimal = self.surface_swapchain.as_ref().unwrap().swapchain_loader
+            .queue_present(self.queue, &present_info)
+            .unwrap();
+
+        self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
+
+        // self.device.wait_for_fences(&[end_fence], true, u64::MAX).unwrap();
+        
+        *frame_count += 1;
+        suboptimal
+    }
+
+
+    // TODO: how should we represent this? We can add a type to the context which specifies whether or not it is a windowed or headless context
+    // this could allow us to just have `acquire` and `present` methods that use either a FrameInFlightInFlight type or Swapchhain type
+    pub unsafe fn acquire_no_swapchain(
+        &mut self,
+        frame_count: &mut u64,
+    ) -> FrameInFlightAcquireInfo {
+        let frame_in_flight_index = *frame_count % (self.frames_in_flight.len() as u64);
+        let frame_in_flight_index = frame_in_flight_index as usize;
+
+        let per_frame_data = self.frames_in_flight[frame_in_flight_index as usize].take().unwrap();
+        let end_fence = per_frame_data.end_fence;
+
+        let pre_wait_for_fence = Instant::now();
+        if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
+            log::error!("wait on fence err: {:?}", err);
+        } else {
+            // self.stats.import_data(self.frame_count, &self.device, query_pool, self.timestamp_period);
+        }
+
+        let post_wait_for_fence = Instant::now();
+        
+
+        // let present_complete_semaphores = [per_frame_data.present_complete_semaphore.unwrap()];
+        // let semaphore_wait_info = &vk::SemaphoreWaitInfo::default().semaphores(&present_complete_semaphores);
+        // self.device.wait_semaphores(semaphore_wait_info, u64::MAX).unwrap();
+
+
+        self.recompiler.try_wait(&self.device, &mut self.graphics_pipelines, &mut self.compute_pipelines);
+        self.device.reset_fences(&[end_fence]).unwrap();
+        
+        FrameInFlightAcquireInfo {
+            frame_in_flight_index,
+            per_frame_data,
+            wait_fence_duration: post_wait_for_fence - pre_wait_for_fence,
+        }
+    }
+
+    pub unsafe fn present_no_swapchain(&mut self, info: FrameInFlightPresentInfo, frame_count: &mut u64) {
+        let cmds = [info.per_frame_data.cmd];
+        // let present_complete_semaphores = [info.per_frame_data.present_complete_semaphore.unwrap()];
+
+        let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
+        let submit_info = vk::SubmitInfo::default()
+            .command_buffers(&cmds)
+            .signal_semaphores(&[])
+            .wait_dst_stage_mask(&wait_masks)
+            .wait_semaphores(&[]);
+
+        self.device
+            .queue_submit(self.queue, &[submit_info], info.per_frame_data.end_fence)
+            .unwrap();
+
+        self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
+
+        // self.device.wait_for_fences(&[end_fence], true, u64::MAX).unwrap();
+        
+        *frame_count += 1;
+    }
+
+    pub unsafe fn acquire_present_per_frame_loop(
+        &mut self, 
+        frame_count: &mut u64,
+        callback: impl FnOnce(&InnerGraphicsContext, &mut FrameInFlightAcquireInfo),
+    ) {
+        let mut data = self.acquire_no_swapchain(frame_count);
+        callback(self, &mut data);
+        self.present_no_swapchain(FrameInFlightPresentInfo { per_frame_data: data.per_frame_data, frame_in_flight_index: data.frame_in_flight_index }, frame_count);
+    }
+}
+
+#[test]
+fn create_context() {
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    
+    unsafe {
+        let context = InnerGraphicsContext::new(None, ContextSettings::testing());
+        context.destroy();
+    }
+}
+
+#[test]
+fn create_context_test_loop() {
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    
+    unsafe {
+        let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
+        let mut frame_count = 0u64;
+        
+        context.acquire_present_per_frame_loop(&mut frame_count, |ctx, fif| {
+            let cmd = fif.per_frame_data.cmd;
+            
+            let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            ctx.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+            ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+            fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
+            ctx.device.end_command_buffer(cmd).unwrap();
+        });
+        
+        context.destroy();
+    }
+}
+
+
+#[test]
+fn create_context_test_loop_multiple() {
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    
+    unsafe {
+        let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
+        let frames_in_flight = context.frames_in_flight.len();
+        let mut frame_count = 0u64;
+        
+        for _ in 0..frames_in_flight {
+            context.acquire_present_per_frame_loop(&mut frame_count, |ctx, fif| {
+                let cmd = fif.per_frame_data.cmd;
+                
+                let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                ctx.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+                ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+                fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
+                ctx.device.end_command_buffer(cmd).unwrap();
+            });
+        }
+        
+        
+        context.destroy();
+    }
+}
