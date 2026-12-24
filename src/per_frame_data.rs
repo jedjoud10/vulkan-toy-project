@@ -90,22 +90,74 @@ impl PerFrameData {
     }
 }
 
+pub type BindlessImageAllocator = PerFrameAllocator<vk::DescriptorImageInfo>;
+
+// TODO: we do not even need this, as we have buffer device address
+pub type BindlessBufferAllocator = PerFrameAllocator<vk::DescriptorBufferInfo>;
+
 
 // TODO: add a way to detect if we have allocated MORE than the total allowed number of descriptors for each type
-pub struct PerFrameAllocator {
-    pub data: Vec<vk::DescriptorImageInfo>,
+pub struct PerFrameAllocator<T: WriteToWriteDescriptorSet> {
+    pub data: Vec<T>,
 }
 
-impl PerFrameAllocator {
+pub trait WriteToWriteDescriptorSet: Sized {
+    type InputType;
+    
+    fn create<'a>(slice: &'a [Self], desc_set: vk::DescriptorSet, _type: vk::DescriptorType, dst_binding: u32) -> vk::WriteDescriptorSet<'a>;   
+    fn from_inner(inner: Self::InputType) -> Self;
+}
+
+impl WriteToWriteDescriptorSet for vk::DescriptorImageInfo {
+    type InputType = vk::ImageView;
+
+    fn create<'a>(slice: &'a [vk::DescriptorImageInfo], desc_set: vk::DescriptorSet, _type: vk::DescriptorType, dst_binding: u32) -> vk::WriteDescriptorSet<'a> {
+        vk::WriteDescriptorSet::default()
+            .descriptor_count(slice.len() as u32)
+            .image_info(slice)
+            .descriptor_type(_type)
+            .dst_binding(dst_binding)
+            .dst_set(desc_set)
+    }
+    
+    fn from_inner(inner: Self::InputType) -> Self {
+        vk::DescriptorImageInfo::default()
+            .image_layout(vk::ImageLayout::GENERAL)
+            .image_view(inner)
+            .sampler(vk::Sampler::null())
+    }
+}
+
+impl WriteToWriteDescriptorSet for vk::DescriptorBufferInfo {
+    type InputType = vk::Buffer;
+
+    fn create<'a>(slice: &'a [vk::DescriptorBufferInfo], desc_set: vk::DescriptorSet, _type: vk::DescriptorType, dst_binding: u32) -> vk::WriteDescriptorSet<'a> {
+        vk::WriteDescriptorSet::default()
+            .descriptor_count(slice.len() as u32)
+            .buffer_info(slice)
+            .descriptor_type(_type)
+            .dst_binding(dst_binding)
+            .dst_set(desc_set)
+    }
+    
+    fn from_inner(inner: Self::InputType) -> Self {
+        vk::DescriptorBufferInfo::default()
+            .buffer(inner)
+            .offset(0)
+            .range(vk::WHOLE_SIZE)
+    }
+}
+
+impl<T: WriteToWriteDescriptorSet> PerFrameAllocator<T> {
     pub fn new() -> Self {
         Self {
             data: Vec::default()
         }
     }
     
-    pub(crate) fn push(&mut self, image_view: vk::ImageView) -> u32 {
+    pub(crate) fn push(&mut self, data: T::InputType) -> u32 {
         let idx = self.data.len();
-        self.data.push(vk::DescriptorImageInfo::default().image_layout(vk::ImageLayout::GENERAL).image_view(image_view));
+        self.data.push(T::from_inner(data));
         idx as u32
     }
     
@@ -114,11 +166,6 @@ impl PerFrameAllocator {
     }
 
     pub fn to_descriptor_bindings<'a>(&'a self, desc_set: vk::DescriptorSet, _type: vk::DescriptorType, dst_binding: u32) -> vk::WriteDescriptorSet<'a> {
-        vk::WriteDescriptorSet::default()
-            .descriptor_count(self.data.len() as u32)
-            .descriptor_type(_type)
-            .dst_binding(dst_binding)
-            .dst_set(desc_set)
-            .image_info(&self.data)
+        T::create(self.data.as_slice(), desc_set, _type, dst_binding)
     }
 }

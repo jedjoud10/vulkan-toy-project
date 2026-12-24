@@ -230,7 +230,7 @@ impl Material {
         self.tex2.destroy(device, allocator);
     }
     
-    pub fn add_per_frame_sampled_images(&mut self, sampled_image_infos: &mut per_frame_data::PerFrameAllocator) {
+    pub fn add_per_frame_sampled_images(&mut self, sampled_image_infos: &mut per_frame_data::BindlessImageAllocator) {
         self.base_index = sampled_image_infos.current() as u32;
 
         sampled_image_infos.push(self.tex1.image_view);

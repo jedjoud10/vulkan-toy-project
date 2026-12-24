@@ -384,7 +384,7 @@ impl InternalApp {
 
         let chunk_generation = disjoint[0].take().unwrap().downcast_mut::<crate::terrain::PerFrameChunkGenerationData>().unwrap();        
 
-        let mut storage_images_allocator = per_frame_data::PerFrameAllocator::new();
+        let mut storage_images_allocator = per_frame_data::BindlessImageAllocator::new();
         storage_images_allocator.push(swapchain_image_view);
         storage_images_allocator.push(self.render_targets.rendered_image_view);
         storage_images_allocator.push(self.skybox.skybox_array_image_view);
@@ -399,62 +399,12 @@ impl InternalApp {
         }
 
         // create bindless descriptor write for storage buffers
-        let storage_buffer_infos = vec![
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.uniform_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.debug_text.buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(vk::Buffer::null())
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.materials_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            /*
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.gpu_packed_aabbs_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.primitive_flat_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.counters_of_various_types.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.inverse_transforms_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.chunk_buffer_lookup.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.bvh_nodes_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            vk::DescriptorBufferInfo::default()
-                .buffer(self.scene.bvh_primitive_indices_lookup_buffer.buffer)
-                .offset(0)
-                .range(vk::WHOLE_SIZE),
-            */
-        ];
-
-        let storage_buffer_write = vk::WriteDescriptorSet::default()
-            .descriptor_count(storage_buffer_infos.len() as u32)
-            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-            .dst_binding(1)
-            .dst_set(main_descriptor_set)
-            .buffer_info(&storage_buffer_infos);
-
+        let mut storage_buffer_allocator = per_frame_data::BindlessBufferAllocator::new();
+        storage_buffer_allocator.push(self.uniform_buffer.buffer);
+        storage_buffer_allocator.push(self.debug_text.buffer.buffer);
+        storage_buffer_allocator.push(vk::Buffer::null());
+        storage_buffer_allocator.push(self.materials_buffer.buffer);
+        
         // create bindless descriptor write for image samplers
         let mut sampled_images_allocator = per_frame_data::PerFrameAllocator::new();
         sampled_images_allocator.push(self.skybox.skybox_image_view);
@@ -508,7 +458,7 @@ impl InternalApp {
         
         device.update_descriptor_sets(&[
             storage_images_allocator.to_descriptor_bindings(main_descriptor_set, vk::DescriptorType::STORAGE_IMAGE, 0),
-            storage_buffer_write,
+            storage_buffer_allocator.to_descriptor_bindings(main_descriptor_set, vk::DescriptorType::STORAGE_BUFFER, 1),
             sampled_images_allocator.to_descriptor_bindings(main_descriptor_set, vk::DescriptorType::SAMPLED_IMAGE, 2),
             sampler_states_write,
             acceleration_structure_write],

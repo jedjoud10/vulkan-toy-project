@@ -1,21 +1,8 @@
 use ash::vk;
 
-// for some reason using 2 gives the least amount of microstuttering???
-// idfk...
-pub const SWAPCHAIN_IMAGES: usize = 6;
-
+pub const SWAPCHAIN_IMAGES: usize = 3;
 
 pub type SurfaceType = (ash::khr::surface::Instance, vk::SurfaceKHR);
-
-
-pub struct Swapchain {
-    swapchain_format: vk::Format,
-    swapchain: vk::SwapchainKHR,
-    swapchain_images: Vec<vk::Image>,
-    swapchain_image_views: Vec<vk::ImageView>,
-    // render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
-}
-
 
 pub unsafe fn create_swapchain(
     instance: &ash::Instance,

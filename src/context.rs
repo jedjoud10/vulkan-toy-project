@@ -61,7 +61,6 @@ use crate::per_frame_data::PerFrameData;
 use crate::render_targets_data::RenderTargetsData;
 
 pub type GraphicsContext = InnerGraphicsContext;
-pub static GLOBAL_GRAPHICS_CONTEXT: OnceLock<InnerGraphicsContext> = OnceLock::new();
 
 pub struct SurfaceSwapchainContext {
     window: Arc<Window>,
@@ -660,6 +659,66 @@ impl InnerGraphicsContext {
         *frame_count += 1;
         suboptimal
     }
+
+
+
+
+
+
+    /*
+    pub unsafe fn acquire_no_swapchain(
+        &mut self,
+        frame_count: &mut u64,
+    ) {
+        let frame_in_flight_index = *frame_count % (self.frames_in_flight.len() as u64);
+        let frame_in_flight_index = frame_in_flight_index as usize;
+
+        let mut per_frame_data = self.frames_in_flight[frame_in_flight_index as usize].take().unwrap();
+        let present_complete_semaphore = per_frame_data.present_complete_semaphore;
+        let end_fence = per_frame_data.end_fence;
+
+        let present_complete_semaphore = present_complete_semaphore.unwrap();
+
+        let pre_wait_for_fence = Instant::now();
+        if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
+            log::error!("wait on fence err: {:?}", err);
+        } else {
+            // self.stats.import_data(self.frame_count, &self.device, query_pool, self.timestamp_period);
+        }
+
+        // self.recompiler.try_wait(&self.device, &mut self.graphics_pipelines, &mut self.compute_pipelines);
+
+        let post_wait_for_fence = Instant::now();
+
+        self.device.reset_fences(&[end_fence]).unwrap();
+        
+    
+        todo!()
+    }
+
+    pub unsafe fn present_no_swapchain(&mut self, info: SwapchainPresentInfo, frame_count: &mut u64) {
+        
+        let present_complete_semaphores = [info.per_frame_data.present_complete_semaphore.unwrap()];
+
+        let cmds = [info.per_frame_data.cmd];
+        let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
+        let submit_info = vk::SubmitInfo::default()
+            .command_buffers(&cmds)
+            .signal_semaphores(&[])
+            .wait_dst_stage_mask(&wait_masks)
+            .wait_semaphores(&present_complete_semaphores);
+
+        self.device
+            .queue_submit(self.queue, &[submit_info], info.per_frame_data.end_fence)
+            .unwrap();
+
+        self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
+
+        // self.device.wait_for_fences(&[end_fence], true, u64::MAX).unwrap();
+        
+        *frame_count += 1;
+    }
+    */
 }
 
 #[test]
