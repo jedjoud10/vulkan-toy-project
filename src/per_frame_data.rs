@@ -1,8 +1,11 @@
+use std::{any::{Any, TypeId}, collections::HashMap};
+
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 use crate::{buffer, others, pipeline::{self, PerFrameUniformData}, query_pool_statistics, context::GraphicsContext, texture, texture_3d};
 
 // TODO: how do we store? "readback callbacks" or simply readbacks for data stored in the per-frame-data?. We can store a list of <Box dyn FnOnce> but that might be inneficient
+// currently, this is stored using a type ID and a Box<dyn Any>
 // TODO: rename this, as `PerFrameData` is misleading. This is not tied to the frame or anything frame/swapchain/surface-related. It is just a ring-buffer, a way to upload/download data to/from the GPU while it executes previous commands
 // It behaves like an "async interface" to the GPU
 pub struct PerFrameData {
@@ -11,16 +14,9 @@ pub struct PerFrameData {
     pub cmd: vk::CommandBuffer,    
     pub query_pool: vk::QueryPool,
     pub pipeline_statistics_query_pool: vk::QueryPool,
-    pub scratch_buffer: Option<buffer::ScratchBuffer>,
+    pub scratch_buffer: buffer::ScratchBuffer,
     pub present_complete_semaphore: Option<vk::Semaphore>,
-
-    /*
-    pub chunk_generation: crate::terrain::PerFrameChunkGenerationData,
-    pub present_complete_semaphore: Option<vk::Semaphore>,
-
-    let readback_buffer = buffer::create_buffer_with_location_with_flags_super(ctx, size_of::<u32>() * 10, "debug readback buffer", vk::BufferUsageFlags::STORAGE_BUFFER, gpu_allocator::MemoryLocation::GpuToCpu);
-    crate::terrain::PerFrameChunkGenerationData::create(ctx),
-     */
+    pub other_data: HashMap<TypeId, Box<dyn Any + Sync + Send + 'static>>
 }
 
 impl PerFrameData {
@@ -31,7 +27,6 @@ impl PerFrameData {
         command_pool: vk::CommandPool,
         main_descriptor_set_layout: vk::DescriptorSetLayout,
         debug_marker: &crate::debug::DebugMarker,
-
         create_present_complete_semaphore: bool,
     ) -> Self {
         let present_complete_semaphore = create_present_complete_semaphore.then(|| {
@@ -71,7 +66,8 @@ impl PerFrameData {
             main_descriptor_set,
             query_pool,
             pipeline_statistics_query_pool,
-            scratch_buffer: Some(buffer::ScratchBuffer::new(device, allocator, debug_marker)),
+            scratch_buffer: buffer::ScratchBuffer::new(device, allocator, debug_marker),
+            other_data: HashMap::new()
         }
     }
     
@@ -90,7 +86,7 @@ impl PerFrameData {
         device.destroy_query_pool(self.pipeline_statistics_query_pool, None);
         log::info!("destroyed query pools frame data");
 
-        self.scratch_buffer.unwrap().destroy(device, allocator);
+        self.scratch_buffer.destroy(device, allocator);
     }
 }
 

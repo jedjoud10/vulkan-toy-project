@@ -76,24 +76,17 @@ pub struct SurfaceSwapchainContext {
 }
 
 pub struct SwapchainAcquireInfo {
-    pub cmd: vk::CommandBuffer,
-    pub main_descriptor_set: vk::DescriptorSet,
-    pub scratch_buffer: buffer::ScratchBuffer,
-    pub present_complete_semaphore: vk::Semaphore,
     pub swapchain_image: vk::Image,
     pub swapchain_image_view: vk::ImageView,
     pub render_finished_semaphore: vk::Semaphore,
-    pub end_fence: vk::Fence,
     pub acquired_swapchain_image_index: usize,
     pub frame_in_flight_index: usize,
+    pub per_frame_data: per_frame_data::PerFrameData,
 }
 
 pub struct SwapchainPresentInfo {
-    pub cmd: vk::CommandBuffer,
-    pub scratch_buffer: buffer::ScratchBuffer,
-    pub present_complete_semaphore: vk::Semaphore,
     pub render_finished_semaphore: vk::Semaphore,
-    pub end_fence: vk::Fence,
+    pub per_frame_data: per_frame_data::PerFrameData,
     pub acquired_swapchain_image_index: usize,
     pub frame_in_flight_index: usize,
 }
@@ -130,7 +123,7 @@ pub struct InnerGraphicsContext {
     pub samplers: samplers::Samplers,
 
     pub surface_swapchain: Option<SurfaceSwapchainContext>,
-    pub frames_in_flight: Vec<PerFrameData>,
+    pub frames_in_flight: Vec<Option<PerFrameData>>,
     // render_finished_semaphores: SmallVec<[vk::Semaphore; swapchain::SWAPCHAIN_IMAGES]>,
         
     pub graphics_pipelines: GraphicsPipelines,
@@ -253,8 +246,8 @@ impl InnerGraphicsContext {
             main_pipeline_layout: main_pipeline_layout.clone(),
         };
 
-        // let settings = create_pipeline_create_settings(&args);
-        let settings = vec![];
+        let settings = crate::renderer::create_pipeline_create_settings(false, 1);
+        // let settings = vec![];
         let mut recompiler = pipeline::spool_up_dedicated_compilation_thread(settings, recompilation_context);
         recompiler.request();
 
@@ -266,7 +259,7 @@ impl InnerGraphicsContext {
         let frames_in_flight = 3;
         let create_present_complete_semaphore = surface_data.is_some();
         let frames_in_flight = (0..(frames_in_flight)).into_iter().map(|_| {
-            PerFrameData::create_per_frame_data(
+            Some(PerFrameData::create_per_frame_data(
                 &device,
                 &allocator,
                 descriptor_pool,
@@ -274,8 +267,8 @@ impl InnerGraphicsContext {
                 main_descriptor_set_layout,
                 &debug_marker,
                 create_present_complete_semaphore
-            )
-        }).collect::<Vec<PerFrameData>>();
+            ))
+        }).collect::<Vec<Option<PerFrameData>>>();
         log::info!("created {} frames in flight structures", frames_in_flight.len());
 
         /*
@@ -385,12 +378,12 @@ impl InnerGraphicsContext {
         log::info!("destroyed compute pipelines");
                 
         log::info!("waiting for all frame in flight fences...");
-        let fences = self.frames_in_flight.iter().map(|x| x.end_fence).collect::<Vec<_>>();
+        let fences = self.frames_in_flight.iter().map(|x| x.as_ref().unwrap().end_fence).collect::<Vec<_>>();
         self.device
             .wait_for_fences(&fences, true, u64::MAX)
             .unwrap();
         for frame in self.frames_in_flight.into_iter() {
-            frame.destroy_everything(&self.device, self.pool, &mut allocator);
+            frame.unwrap().destroy_everything(&self.device, self.pool, &mut allocator);
         }
 
         drop(allocator);
@@ -518,6 +511,8 @@ impl InnerGraphicsContext {
 
 
             for frame in self.frames_in_flight.iter_mut() {
+                let frame = frame.as_mut().unwrap();
+                
                 if let Some(present_complete_semaphore) = frame.present_complete_semaphore {
                     self.device.destroy_semaphore(present_complete_semaphore, None);
                     frame.present_complete_semaphore = Some(self.device.create_semaphore(&Default::default(), None).unwrap());
@@ -556,15 +551,9 @@ impl InnerGraphicsContext {
         let frame_in_flight_index = *frame_count % (self.frames_in_flight.len() as u64);
         let frame_in_flight_index = frame_in_flight_index as usize;
 
-        let PerFrameData {
-            present_complete_semaphore,
-            end_fence,
-            cmd,
-            main_descriptor_set,
-            query_pool,
-            pipeline_statistics_query_pool,
-            ref mut scratch_buffer,
-        } = self.frames_in_flight[frame_in_flight_index as usize];
+        let mut per_frame_data = self.frames_in_flight[frame_in_flight_index as usize].take().unwrap();
+        let present_complete_semaphore = per_frame_data.present_complete_semaphore;
+        let end_fence = per_frame_data.end_fence;
 
         let present_complete_semaphore = present_complete_semaphore.unwrap();
 
@@ -601,24 +590,23 @@ impl InnerGraphicsContext {
             
             // recreate_swapchain_callback();
             *was_resized = false;
+
+            // give it back, since we won't be rendering the frame
+            self.frames_in_flight[frame_in_flight_index as usize] = Some(per_frame_data);
+
             return None;
         }
 
         self.device.reset_fences(&[end_fence]).unwrap();
         let render_finished_semaphore = render_finished_semaphores[acquired_swapchain_image_index];
 
-        let scratch_buffer = scratch_buffer.take().unwrap();
         Some(SwapchainAcquireInfo {
-            cmd,
-            main_descriptor_set,
-            scratch_buffer,
-            present_complete_semaphore,
             swapchain_image,
             swapchain_image_view,
             render_finished_semaphore,
             acquired_swapchain_image_index,
             frame_in_flight_index,
-            end_fence
+            per_frame_data,
         })
     }
 
@@ -628,9 +616,9 @@ impl InnerGraphicsContext {
         // self.last_frame_cpu_cmd_record_duration = now - cpu_cmd_record_start;
 
         let render_finished_semaphore = [info.render_finished_semaphore];
-        let present_complete_semaphores = [info.present_complete_semaphore];
+        let present_complete_semaphores = [info.per_frame_data.present_complete_semaphore.unwrap()];
 
-        let cmds = [info.cmd];
+        let cmds = [info.per_frame_data.cmd];
         let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
         let submit_info = vk::SubmitInfo::default()
             .command_buffers(&cmds)
@@ -639,7 +627,7 @@ impl InnerGraphicsContext {
             .wait_semaphores(&present_complete_semaphores);
 
         self.device
-            .queue_submit(self.queue, &[submit_info], info.end_fence)
+            .queue_submit(self.queue, &[submit_info], info.per_frame_data.end_fence)
             .unwrap();
 
         let swapchains = [self.surface_swapchain.as_ref().unwrap().swapchain];
@@ -653,7 +641,7 @@ impl InnerGraphicsContext {
             .queue_present(self.queue, &present_info)
             .unwrap();
 
-        self.frames_in_flight[info.frame_in_flight_index].scratch_buffer = Some(info.scratch_buffer);
+        self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
 
         // self.device.wait_for_fences(&[end_fence], true, u64::MAX).unwrap();
         
