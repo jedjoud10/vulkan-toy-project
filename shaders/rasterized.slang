@@ -67,14 +67,19 @@ float4 frag_main(VertexOutput in_vert, uniform PushConstants pc, out float d : S
     float3 world = in_vert.world_pos;
     float3 view = -normalize(in_vert.world_pos - uniforms.position.xyz);
 
+    /*
+    normal = normalize(in_vert.world_normal);
     if ((uniforms.toggles_bitmask & 1) == 1) {
-        normal = normalize(in_vert.world_normal);
     }
+    */
     // sample material
     Material material = Material.load(4);
-    
+
     float2 uvs = in_vert.uv * 10;
-    pom(world, uvs, view, invtbn, normal, material);
+    if ((uniforms.toggles_bitmask & 1) == 1) {
+        // normal = normalize(in_vert.world_normal);
+        pom(world, uvs, view, invtbn, normal, material);
+    }
     
     Layer sampled_layer = material.sample_layer_uv_tangent_space_normals(uvs);
 

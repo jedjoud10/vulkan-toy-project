@@ -228,7 +228,7 @@ impl Material {
 }
 
 unsafe fn load_from_maps_and_upload_tex1_tex2(
-    ctx: &GraphicsContext<'_>,
+    ctx: &GraphicsContext,
     albedo_data: &[u8],
     normal_data: &[u8],
     arm_data: &[u8],
