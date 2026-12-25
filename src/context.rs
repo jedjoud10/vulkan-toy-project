@@ -702,6 +702,17 @@ impl InnerGraphicsContext {
         callback(self, &mut data);
         self.present_no_swapchain(FrameInFlightPresentInfo { per_frame_data: data.per_frame_data, frame_in_flight_index: data.frame_in_flight_index }, frame_count);
     }
+
+    pub unsafe fn acquire_present_per_frame_loop_with_task_graph(
+        &mut self, 
+        frame_count: &mut u64,
+        callback: impl FnOnce(&InnerGraphicsContext, &mut FrameInFlightAcquireInfo, &mut crate::task_graph::TaskGraph),
+    ) {
+        let mut data = self.acquire_no_swapchain(frame_count);
+        let mut task_graph = crate::task_graph::TaskGraph::default();
+        callback(self, &mut data, &mut task_graph);
+        self.present_no_swapchain(FrameInFlightPresentInfo { per_frame_data: data.per_frame_data, frame_in_flight_index: data.frame_in_flight_index }, frame_count);
+    }
 }
 
 #[test]
