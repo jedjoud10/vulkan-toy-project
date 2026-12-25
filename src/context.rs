@@ -775,3 +775,46 @@ fn create_context_test_loop_multiple() {
         context.destroy();
     }
 }
+
+
+#[test]
+fn create_context_test_task_graph() {
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    
+    unsafe {
+        let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
+        let frames_in_flight = context.frames_in_flight.len();
+        let mut frame_count = 0u64;
+        
+        let buffer = crate::buffer::create_buffer_gpu_default_flags(&context, 1, "");
+
+        for _ in 0..frames_in_flight {
+            context.acquire_present_per_frame_loop(&mut frame_count, |ctx, fif| {
+                let cmd = fif.per_frame_data.cmd;
+
+                let mut task_graph = crate::task_graph::TaskGraph::default();
+                let resource = crate::task_graph::VirtualBuffer("buffer");
+
+                task_graph.add(crate::task_graph::TransferTaskBuilder::clear_buffer(resource));
+                task_graph.add(crate::task_graph::TransferTaskBuilder::write_buffer(resource, &[67]));
+
+                let compiled = task_graph.compile();
+                let commands = compiled.instantiate(HashMap::from_iter(std::iter::once((resource, buffer.buffer))), HashMap::new());
+                
+                let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                ctx.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+                ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+                fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
+
+                commands.execute(ctx, cmd, &mut fif.per_frame_data.scratch_buffer);
+
+                ctx.device.end_command_buffer(cmd).unwrap();
+            });
+        }
+
+        buffer.destroy(&context.device, &mut context.allocator.lock().unwrap());
+                
+        context.destroy();
+    }
+}
