@@ -786,20 +786,20 @@ fn create_context_test_task_graph() {
         let frames_in_flight = context.frames_in_flight.len();
         let mut frame_count = 0u64;
         
-        let buffer = crate::buffer::create_buffer_gpu_default_flags(&context, 1, "");
+        let buffer = crate::buffer::create_buffer_gpu_default_flags(&context, 4, "");
 
         for _ in 0..frames_in_flight {
             context.acquire_present_per_frame_loop(&mut frame_count, |ctx, fif| {
                 let cmd = fif.per_frame_data.cmd;
 
                 let mut task_graph = crate::task_graph::TaskGraph::default();
+                
                 let resource = crate::task_graph::VirtualBuffer("buffer");
-
                 task_graph.add(crate::task_graph::TransferTaskBuilder::clear_buffer(resource));
-                task_graph.add(crate::task_graph::TransferTaskBuilder::write_buffer(resource, &[67]));
+                task_graph.add(crate::task_graph::TransferTaskBuilder::write_buffer(resource, vec![67, 67, 42, 0]));
+                task_graph.add(crate::task_graph::TransferTaskBuilder::write_buffer(resource, vec![67, 67, 42, 0]));
 
-                let compiled = task_graph.compile();
-                let commands = compiled.instantiate(HashMap::from_iter(std::iter::once((resource, buffer.buffer))), HashMap::new());
+                let compiled = task_graph.compile();                
                 
                 let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -807,11 +807,13 @@ fn create_context_test_task_graph() {
                 ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
                 fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
 
-                commands.execute(ctx, cmd, &mut fif.per_frame_data.scratch_buffer);
+                compiled.execute(HashMap::from_iter(std::iter::once((resource, buffer.buffer))), HashMap::new(), ctx, &mut fif.per_frame_data);
 
                 ctx.device.end_command_buffer(cmd).unwrap();
             });
         }
+
+        context.device.device_wait_idle().unwrap();
 
         buffer.destroy(&context.device, &mut context.allocator.lock().unwrap());
                 

@@ -2,10 +2,30 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use lye::vk;
 use petgraph::{Graph, graph::NodeIndex, visit::EdgeRef};
 
+pub struct VirtualizedResources {   
+    buffers: HashMap<VirtualBuffer, vk::Buffer>
+}
+
+impl VirtualizedResources {
+    pub fn get_buffer(&self, buffer: VirtualBuffer) -> vk::Buffer {
+        self.buffers[&buffer]
+    }
+}
+
+pub type TaskCallback = Box<dyn FnOnce(&crate::context::GraphicsContext, &crate::per_frame_data::PerFrameData, &VirtualizedResources)>;
+
+pub enum TaskType {
+    Root,
+    Compute,
+    Transfer,
+    Graphics,
+}
+
 pub struct Task {
+    _type: TaskType,
     reads: Vec<VirtualResource>,
     writes: Vec<VirtualResource>,
-    callback: Option<Box<dyn FnOnce()>>,
+    callback: Option<TaskCallback>,
 }
 
 
@@ -58,6 +78,7 @@ pub struct ComputeTaskBuilder(Task);
 impl ComputeTaskBuilder {
     pub fn new() -> Self {
         Self(Task {
+            _type: TaskType::Compute,
             reads: Default::default(),
             writes: Default::default(),
             callback: None
@@ -83,11 +104,50 @@ impl ComputeTaskBuilder {
 pub struct TransferTaskBuilder(Task);
 impl TransferTaskBuilder {
     pub(crate) fn clear_buffer(buffer: VirtualBuffer) -> Task {
-        todo!()
+        Task {
+            _type: TaskType::Transfer,
+            reads: vec![],
+            writes: vec![buffer.into()],
+            callback: Some(Box::new(move |ctx, fif, resources| unsafe {
+                let buffer = resources.get_buffer(buffer);
+
+                ctx.device.cmd_fill_buffer(fif.cmd, buffer, 0, vk::WHOLE_SIZE, 0);
+            })),
+        }
     }
 
-    pub(crate) fn write_buffer(buffer: VirtualBuffer, data: &[u8]) -> Task {
-        todo!()
+    pub(crate) fn write_buffer(buffer: VirtualBuffer, data: Vec<u8>) -> Task {
+        Task {
+            _type: TaskType::Transfer,
+            reads: vec![],
+            writes: vec![buffer.into()],
+            callback: Some(Box::new(move |ctx, fif, resources| unsafe {
+                let buffer = resources.get_buffer(buffer);
+
+                ctx.device.cmd_update_buffer(fif.cmd, buffer, 0, &data);
+            })),
+        }
+    }
+
+    pub(crate) fn copy_buffer_to_buffer(src: VirtualBuffer, dst: VirtualBuffer, src_offset: u64, dst_offset: u64, size: u64) -> Task {
+        Task {
+            _type: TaskType::Transfer,
+            reads: vec![src.into()],
+            writes: vec![dst.into()],
+            callback: Some(Box::new(move |ctx, fif, resources| unsafe {
+                let src = resources.get_buffer(src);
+                let dst = resources.get_buffer(dst);
+                
+                let regions = [vk::BufferCopy2::default().dst_offset(dst_offset).src_offset(src_offset).size(size)];
+
+                let info = vk::CopyBufferInfo2::default()
+                    .dst_buffer(dst)
+                    .src_buffer(src)
+                    .regions(&regions);
+
+                ctx.device.cmd_copy_buffer2(fif.cmd, &info);
+            })),
+        }
     }
 }
 
@@ -99,7 +159,7 @@ pub struct TaskGraph {
 impl Default for TaskGraph {
     fn default() -> Self {
         let mut graph = Graph::<Task, TaskToTaskEdge>::new();
-        let root = graph.add_node(Task { reads: vec![], writes: vec![], callback: None });
+        let root = graph.add_node(Task { reads: vec![], writes: vec![], callback: None, _type: TaskType::Root });
 
         Self { graph, root }
     }
@@ -184,9 +244,7 @@ impl TaskGraph {
     }
 
     // TODO: this implementation FORCES parallel edges or pipelines in the graph to be executed in lock-step, even though they can be executed completely separately (on separate queues even!)
-    pub fn compile<'a>(&'a self) -> CompiledTaskGraph<'a> {
-        // let mut nodes = VecDeque::<petgraph::graph::NodeIndex>::new();
-        // let mut marked = HashSet::<petgraph::graph::NodeIndex>::new();
+    pub fn compile(self) -> CompiledTaskGraph {
         let topo_sorted_tasks = petgraph::algo::toposort(&self.graph, None).unwrap();
               
         let mut current_pass_index = 0;
@@ -197,61 +255,95 @@ impl TaskGraph {
         // initialize first time we access resources with the default NONE access flags and stage flags 
         for edge in self.graph.edge_weights() {
             current_resource_states.entry(edge.resource).or_insert(ResourceState {
-                stage_mask: vk::PipelineStageFlags2::NONE,
-                access_mask: vk::AccessFlags2::NONE
+                stage_mask: vk::PipelineStageFlags2::ALL_COMMANDS,
+                access_mask: vk::AccessFlags2::MEMORY_WRITE
             });
         }
 
         assert_eq!(topo_sorted_tasks[0], self.root);
 
         for new_task in topo_sorted_tasks {
-            dbg!(new_task);
             let task = self.graph.node_weight(new_task).unwrap();
 
             // check previously defined tasks in the current pass
             // if there is ANY edge connecting these resources, then they are dependent on each other
-            if let Pass::Task { nodes } = &mut passes[current_pass_index] {
+            if let Pass::Task { nodes } = &passes[current_pass_index] {
                 let mut must_flush_new_pass = false;
-                for prev_task in nodes.iter() {
+                
+                let mut all_previous_nodes_brah = Vec::<NodeIndex>::new();
+                for pass in &passes {
+                    if let Pass::Task { nodes: n1 } = pass {
+                        all_previous_nodes_brah.extend_from_slice(&n1);
+                    }
+                }
+                
+                for prev_task in all_previous_nodes_brah.iter() {
                     if self.graph.contains_edge(*prev_task, new_task) {
-                        // dependent tasks, must split into new pass
-                        must_flush_new_pass = true;
-                        
                         // don't create the new pass immediately, keep accumulating barriers
                         for edge_ref in self.graph.edges_connecting(*prev_task, new_task) {
                             let edge = edge_ref.weight();
+                            let new_task = self.graph.node_weight(new_task).unwrap();
                             let resource = edge.resource;
 
                             // check current state of resource in resource state
                             let current_resource_state = current_resource_states[&resource];
 
+                            // check how this resource is used in the next task? (i.e target pipeline stage)
+                            let new_task_pipeline_stage = match new_task._type {
+                                TaskType::Root => unreachable!(),
+                                TaskType::Compute => vk::PipelineStageFlags2::COMPUTE_SHADER,
+                                TaskType::Transfer => vk::PipelineStageFlags2::ALL_TRANSFER,
+                                TaskType::Graphics => vk::PipelineStageFlags2::ALL_GRAPHICS,
+                            };
+
                             // create barrier from the current state of resource to HOW the resource is being used in the new state
                             let to_access = edge.to;
 
+                            // write and read accesses will be different for each stage type
+                            let write_only_access = match new_task._type {
+                                TaskType::Root => unreachable!(),
+                                TaskType::Compute => vk::AccessFlags2::SHADER_WRITE,
+                                TaskType::Transfer => vk::AccessFlags2::TRANSFER_WRITE,
+                                TaskType::Graphics => vk::AccessFlags2::SHADER_WRITE,
+                            };
+                            
+                            let read_access = match new_task._type {
+                                TaskType::Root => unreachable!(),
+                                TaskType::Compute => vk::AccessFlags2::SHADER_READ,
+                                TaskType::Transfer => vk::AccessFlags2::TRANSFER_READ,
+                                TaskType::Graphics => vk::AccessFlags2::SHADER_READ,
+                            };
+                            
                             // FIXME: this is EXTREMELY conservative. must fix!
                             let to_state = ResourceState {
-                                stage_mask: vk::PipelineStageFlags2::ALL_COMMANDS,
+                                stage_mask: new_task_pipeline_stage,
                                 access_mask: match to_access {
-                                    Access::Write => vk::AccessFlags2::MEMORY_READ | vk::AccessFlags2::MEMORY_WRITE,
-                                    Access::Read => vk::AccessFlags2::MEMORY_READ,
+                                    Access::Write => write_only_access | read_access,
+                                    Access::Read => read_access,
                                     _ => unreachable!(),
                                 },
                             };
 
-                            let new_barrier = Barrier {
-                                src_stage_mask: current_resource_state.stage_mask,
-                                dst_stage_mask: to_state.stage_mask,
-                                src_access_mask: current_resource_state.access_mask,
-                                dst_access_mask: to_state.access_mask
-                            };
+                            let is_hazard = to_state.access_mask != current_resource_state.access_mask || (current_resource_state.access_mask & write_only_access) != vk::AccessFlags2::empty();
 
-                            accumulated_barriers_for_current_pass.entry(resource).or_insert(new_barrier).accumulate(new_barrier);
+                            if is_hazard {
+                                let new_barrier = Barrier {
+                                    src_stage_mask: current_resource_state.stage_mask,
+                                    dst_stage_mask: to_state.stage_mask,
+                                    src_access_mask: current_resource_state.access_mask,
+                                    dst_access_mask: to_state.access_mask
+                                };
+    
+                                accumulated_barriers_for_current_pass.entry(resource).or_insert(new_barrier).accumulate(new_barrier);
+
+                                // dependent tasks, must split into new pass
+                                must_flush_new_pass = true;
+                            }
                         }                 
                     }
                 }
 
                 if must_flush_new_pass {
-                    dbg!("flushing");
                     // 1: flush any barriers that we have accumulated so far
                     let barriers = accumulated_barriers_for_current_pass.drain().collect::<HashMap::<VirtualResource, Barrier>>();
 
@@ -270,14 +362,19 @@ impl TaskGraph {
                     passes.push(single_task_pass);
                     current_pass_index += 2;
                 } else {
-                    nodes.push(new_task);
+                    if let Pass::Task { nodes } = &mut passes[current_pass_index] {
+                        nodes.push(new_task);
+                    }
                 }
             }
         }
 
-        dbg!(passes);
+        dbg!(&passes);
 
-        todo!()
+        CompiledTaskGraph {
+            graph: self,
+            passes,
+        }
     }
 }
 
@@ -315,16 +412,33 @@ struct ResourceState {
     access_mask: lye::vk::AccessFlags2,
 }
 
-pub struct CompiledTaskGraph<'a> {
-    graph: &'a TaskGraph,
+pub struct CompiledTaskGraph {
+    graph: TaskGraph,
     passes: Vec<Pass>,
 }
-impl<'a> CompiledTaskGraph<'a> {
-    pub fn instantiate(self, buffers: HashMap<VirtualBuffer, lye::vk::Buffer>, image: HashMap<VirtualImage, lye::vk::Image>) -> TaskCommands {
-        let commands = self.passes.into_iter().map(|pass| {
+impl CompiledTaskGraph {
+    pub(crate) unsafe fn execute(
+        mut self,
+        buffers: HashMap<VirtualBuffer, lye::vk::Buffer>,
+        image: HashMap<VirtualImage, lye::vk::Image>,
+        ctx: &crate::context::InnerGraphicsContext,
+        fif: &mut crate::per_frame_data::PerFrameData,
+    ) {
+        let resources = VirtualizedResources {
+            buffers: buffers.clone()
+        };
 
+        for pass in self.passes {
             match pass {
-                Pass::Task { nodes } => todo!(),
+                Pass::Task { nodes } => {
+                    for node_index in nodes {
+                        let node = self.graph.graph.node_weight_mut(node_index).unwrap();
+                    
+                        if let Some(callback) = node.callback.take() {
+                            callback(ctx, fif, &resources);
+                        }
+                    }
+                },
                 Pass::Barrier { barriers } => {
                     let mut image_barriers = Vec::<lye::vk::ImageMemoryBarrier2<'static>>::new();
                     let mut buffer_barriers = Vec::<lye::vk::BufferMemoryBarrier2<'static>>::new();
@@ -352,31 +466,49 @@ impl<'a> CompiledTaskGraph<'a> {
                         }
                     }
 
-                    Command::Barriers { image_barriers, buffer_barriers }
+                    let dependency_info = vk::DependencyInfo::default()
+                        .buffer_memory_barriers(&buffer_barriers)
+                        .image_memory_barriers(&image_barriers);
+
+                    ctx.device.cmd_pipeline_barrier2(fif.cmd, &dependency_info);
                 },
             }
-        });
-
-        TaskCommands(commands.collect::<Vec<Command>>())
+        }
     }
 }
 
-enum Command {
-    Barriers {
-        image_barriers: Vec<lye::vk::ImageMemoryBarrier2<'static>>,
-        buffer_barriers: Vec<lye::vk::BufferMemoryBarrier2<'static>>,
-    },
-    Tasks {
 
-    }
+#[test]
+fn completely_parallel() {
+    let a = VirtualBuffer("a");
+    let b = VirtualBuffer("b");
+    let c = VirtualBuffer("c");
+    let d = VirtualBuffer("d");
+
+    let mut task_graph = TaskGraph::default();
+    task_graph.add(ComputeTaskBuilder::new()
+        .write(a)
+        .dispatch()
+    );
+    
+    task_graph.add(ComputeTaskBuilder::new()
+        .write(b)
+        .dispatch()
+    );
+
+    task_graph.add(ComputeTaskBuilder::new()
+        .write(c)
+        .dispatch()
+    );
+
+    task_graph.add(ComputeTaskBuilder::new()
+        .write(d)
+        .dispatch()
+    );
+        
+    task_graph.compile();
 }
 
-pub struct TaskCommands(Vec<Command>);
-impl TaskCommands {
-    pub(crate) fn execute(self, ctx: &crate::context::InnerGraphicsContext, cmd: lye::vk::CommandBuffer, scratch_buffer: &mut crate::buffer::ScratchBuffer) {
-        todo!()
-    }
-}
 
 #[test]
 fn edge_case() {
@@ -424,6 +556,26 @@ fn pipeline() {
 
     task_graph.add(ComputeTaskBuilder::new()
         .read(buffer)
+        .write(buffer)
+        .dispatch()
+    );
+
+    task_graph.compile();
+}
+
+
+#[test]
+fn write_after_write() {
+    let buffer = VirtualBuffer("buffer");
+    
+    
+    let mut task_graph = TaskGraph::default();
+    task_graph.add(ComputeTaskBuilder::new()
+        .write(buffer)
+        .dispatch()
+    );
+
+    task_graph.add(ComputeTaskBuilder::new()
         .write(buffer)
         .dispatch()
     );
