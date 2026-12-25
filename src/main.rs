@@ -32,7 +32,6 @@ mod terrain;
 mod model;
 mod context;
 mod statistics;
-mod bipartite;
 mod task_graph;
 
 use clap::Parser;

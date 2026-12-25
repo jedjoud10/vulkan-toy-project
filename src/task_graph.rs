@@ -1,274 +1,272 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use crate::bipartite::*;
+use petgraph::{Graph, visit::EdgeRef};
+
+pub struct Task {
+    reads: Vec<VirtualResource>,
+    writes: Vec<VirtualResource>,
+    callback: Box<dyn FnOnce()>,
+}
+
+
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Write,
+    Read,
+}
+
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub struct VirtualResource(&'static str);
 
 #[derive(Debug)]
-struct Resource(TemporalVirtualResource);
-struct Task {
-    reads: Vec<VirtualResource>,
-    writes: Vec<VirtualResource>,
+struct TaskToTaskEdge {
+    pub resource: VirtualResource,
+    pub from: Access,
+    pub to: Access,
 }
 
-struct ResourceToTask;
-struct TaskToResource;
-
-
-pub struct ComputeTaskBuilder(ComputeTask);
-pub struct ComputeTask {
-    reads: Vec<VirtualResource>,
-    writes: Vec<VirtualResource>,
-}
-
+pub struct ComputeTaskBuilder(Task);
 impl ComputeTaskBuilder {
     fn new() -> Self {
-        Self(ComputeTask {
+        Self(Task {
             reads: Default::default(),
             writes: Default::default(),
+            callback: Box::new(|| {})
         })
     }
     fn read(mut self, r: VirtualResource) -> Self {
         self.0.reads.push(r);
         self
     }
-    fn read_write(mut self, r: VirtualResource) -> Self {
+    fn write(mut self, r: VirtualResource) -> Self {
         self.0.writes.push(r);
         self
     }
-    fn dispatch(self) -> ComputeTask {
+    fn dispatch(self) -> Task {
         self.0
     }
 }
 
 #[derive(Default)]
-pub(crate) struct TaskGraph {
-    virtual_resource_lookup: HashMap<VirtualResource, TemporalVirtualResource>,
-    temporal_virtual_resource_lookup: HashMap<TemporalVirtualResource, BipartiteNodeIndexA<Resource>>,
-    graph: crate::bipartite::BipartiteGraph<Resource, Task, ResourceToTask, TaskToResource>,
+pub struct TaskGraph {
+    graph: Graph<Task, TaskToTaskEdge>,
 }
 
-impl TaskGraph {
-    fn get_or_set_resource_read(&mut self, r: VirtualResource) -> BipartiteNodeIndexA<Resource> {
-        if let Some(temporal_virtual_resource) = self.virtual_resource_lookup.get(&r) {
-            self.temporal_virtual_resource_lookup[temporal_virtual_resource]
-        } else {
-            let temporal_resource = TemporalVirtualResource(r.0, 0);
-            let node_index = self.graph.add_node_a(Resource(temporal_resource));
-            self.temporal_virtual_resource_lookup.insert(temporal_resource, node_index);
-            self.virtual_resource_lookup.insert(r, temporal_resource);
-            node_index
-        }
-    }
+impl TaskGraph {    
+    pub fn add(&mut self, t: Task) {
+        // reasources that are either read or written to by this task
+        let new_reads: HashSet<VirtualResource> = HashSet::from_iter(t.reads.iter().cloned());
+        let new_writes: HashSet<VirtualResource> = HashSet::from_iter(t.writes.iter().cloned());
 
-    fn set_new_resource_write(&mut self, r: VirtualResource) -> BipartiteNodeIndexA<Resource> {
-        let new_temporality = if let Some(x) = self.virtual_resource_lookup.get(&r) {
-            x.1 + 1
-        } else { 0 };
-
-        let temporal_resource = TemporalVirtualResource(r.0, new_temporality);
+        let mut prev_tasks_to_draw_dependencies_from = Vec::<(petgraph::graph::NodeIndex, TaskToTaskEdge)>::new();
         
-        let node_index = self.graph.add_node_a(Resource(temporal_resource));
-        self.temporal_virtual_resource_lookup.insert(temporal_resource, node_index);
-        *self.virtual_resource_lookup.get_mut(&r).unwrap() = temporal_resource;
-        node_index
-    }
-    
-    pub fn add(&mut self, t: ComputeTask) {
-        let task_node = self.graph.add_node_b(Task {
-            reads: t.reads.clone(),
-            writes: t.writes.clone()
-        });
 
-        for read_resource in t.reads {
-            let resource_node = self.get_or_set_resource_read(read_resource);
-            self.graph.update_edge_a_to_b(resource_node, task_node, ResourceToTask);
-        }
+        // fetch other tasks that possibly read or write to these resources
+        for task_index in self.graph.node_indices() {
+            let task = self.graph.node_weight(task_index).unwrap();
 
-        for write_resource in t.writes {
-            let old_resource_node = self.get_or_set_resource_read(write_resource);
-            let new_resource_node = self.set_new_resource_write(write_resource);
+            let old_reads: HashSet<VirtualResource> = HashSet::from_iter(task.reads.iter().cloned());
+            let old_writes: HashSet<VirtualResource> = HashSet::from_iter(task.writes.iter().cloned());
+
+            // read -> read hazard (do nothing)
+
+            // read -> write hazard
+            let new_writes_old_reads = old_reads.intersection(&new_writes);
+            for res in new_writes_old_reads {
+                prev_tasks_to_draw_dependencies_from.push((
+                    task_index, TaskToTaskEdge {
+                        resource: *res,
+                        from: Access::Read,
+                        to: Access::Write,
+                    }
+                ));
+            }
             
-            self.graph.update_edge_a_to_b(old_resource_node, task_node, ResourceToTask);
-            self.graph.update_edge_b_to_a(task_node, new_resource_node, TaskToResource);
+            // write -> read hazard
+            let new_reads_old_writes = old_writes.intersection(&new_reads);
+            for res in new_reads_old_writes {
+                prev_tasks_to_draw_dependencies_from.push((
+                    task_index, TaskToTaskEdge {
+                        resource: *res,
+                        from: Access::Write,
+                        to: Access::Read,
+                    }
+                ));
+            }
+            
+            // write -> write hazard
+            let new_writes_old_writes = old_writes.intersection(&new_writes);
+            for res in new_writes_old_writes {
+                prev_tasks_to_draw_dependencies_from.push((
+                    task_index, TaskToTaskEdge {
+                        resource: *res,
+                        from: Access::Write,
+                        to: Access::Write,
+                    }
+                ));
+            }
+        }
+
+        let new_node_index = self.graph.add_node(t);
+        for (node_index, edge) in prev_tasks_to_draw_dependencies_from {
+            self.graph.add_edge(node_index, new_node_index, edge);
         }
     }
 
-    // 1. disconnected graphs (components) can be executed in parallel or in separate queues, they have no dependent "parts" that interact with each other
-    // 2. every resource starts at None access
-    // 3. barriers are put between tasks
-    // for now, assume all tasks are pipeline dependent, and that there will not be disconnected components (for now)
-    // fow now, assume that parallel tasks (those that read from the same resource and write to unique resources), are executed sequentially. the GPU should run these concurrently anyways because there isn't a barrier between them
-    fn compile(self, given_resources: Vec<VirtualResource>) {
-
-        let mut states = HashMap::<VirtualResource, Access>::new();
-        let mut pass = CurrentPass::Resources;
-
+    // TODO: this implementation FORCES parallel edges or pipelines in the graph to be executed in lock-step, even though they can be executed completely separately (on separate queues even!)
+    pub fn compile(self) -> CompiledTaskGraph {
+        // let mut nodes = VecDeque::<petgraph::graph::NodeIndex>::new();
+        // let mut marked = HashSet::<petgraph::graph::NodeIndex>::new();
+        
+        // assume that graph has no cycles
+        
+        /*
         struct TraversalNode {
-            node_index: Either<BipartiteNodeIndexA<Resource>, BipartiteNodeIndexB<Task>>,
+            node_index: petgraph::graph::NodeIndex,
+            depth: u32,
         }
 
-        #[derive(PartialEq, Eq, Debug)]
-        enum CurrentPass {
-            Tasks,
-            Resources,
+        let mut nodes = VecDeque::<TraversalNode>::new();
+        let mut visited = HashSet::<petgraph::graph::NodeIndex>::new();
+        
+        #[derive(Debug)]
+        struct Pass {
+            depth: u32,
+            // pre_task_resource_states: HashMap::<VirtualResource, Access>,
+            nodes: Vec<petgraph::graph::NodeIndex>,
+            // post_task_resource_states: HashMap::<VirtualResource, Access>,
         }
 
-        let mut queue = VecDeque::<TraversalNode>::from_iter(given_resources.into_iter().map(|vr| {
-            let temporal_virtual_resource = TemporalVirtualResource(vr.0, 0); // state at t=0
-            let bipartite_node_index_a = *self.temporal_virtual_resource_lookup.get(&temporal_virtual_resource).unwrap();
+        let mut passes = HashMap::<u32, Pass>::new();
 
-            TraversalNode {
-                node_index: Either::A(bipartite_node_index_a),
+        for node_index in self.graph.node_indices() {
+            if self.graph.edges_directed(node_index, petgraph::Incoming).count() == 0 {
+                nodes.push_back(TraversalNode {
+                    node_index,
+                    depth: 0
+                });
             }
-        }));
-
-        enum PassData {
-            Resources {
-                barriers: Vec<Barrier>
-            },
-            Tasks,
         }
         
-        let mut passes = Vec::<PassData>::new();
-        let mut tmp_flush_resource_states = Vec::<Barrier>::new();
+        while let Some(TraversalNode { node_index, depth }) = nodes.pop_front() {
+            let pass = passes.entry(depth).or_insert_with(|| Pass {
+                depth,
+                nodes: Vec::new(),
+                // pre_task_resource_states: HashMap::new(),
+                // post_task_resource_states: HashMap::new()            
+            });
 
-        while let Some(traversal_node) = queue.pop_back() {
-            match traversal_node.node_index {
-                Either::A(_) => if pass == CurrentPass::Tasks {
-                    // flush tasks
-                    dbg!("flush tasks");
-
-
-                    pass = CurrentPass::Resources;
-                },
-                Either::B(_) => if pass == CurrentPass::Resources {
-                    // flush resources
-                    dbg!("flush resources");
-
-                    for Barrier { resource, from, to } in tmp_flush_resource_states.drain(..) {
-                        // BARRIER!!!!
-                        println!("resource must have barrier: {from:?} -> {to:?}");
-                        *states.get_mut(&resource).unwrap() = to;
-                    }
-                    
-
-                    pass = CurrentPass::Tasks;
-                },
-            }
-
-            match traversal_node.node_index {
-                Either::A(index_a) => {
-                    assert_eq!(pass, CurrentPass::Resources);
-                    let resource = self.graph.get_node_a(index_a);
-                    let temporal_virtual_resource = &resource.0;
-                    let virtual_resource = VirtualResource(temporal_virtual_resource.0);
-                    
-                    let entry = states.entry(virtual_resource);
-                    let access = entry.or_insert(Access::None);
-                    dbg!(resource);
+            pass.nodes.push(node_index);
+            
+            let edges = self.graph.edges_directed(node_index, petgraph::Outgoing);
+            for edge in edges {
+                let TaskToTaskEdge { resource, from, to } = edge.weight();
                 
-                    let previous_access = access.clone();
-                    let mut new_access = Access::Read;
-
-                    let outgoing_edges = self.graph.edges_directed_outgoing_node_a(index_a);
+                // pass.pre_task_resource_states.insert(*resource, *from);
+                // pass.post_task_resource_states.insert(*resource, *to);
                 
-                    for edge in outgoing_edges {
-                        dbg!("OUTGOING TOWARDS TASK NODE");
-                        queue.push_back(TraversalNode {
-                            node_index: Either::B(edge.target),
-                        });
-
-                        // what the fuck?
-                        let written_to_resources_by_next_task_node = self.graph.edges_directed_outgoing_node_b(edge.target).map(|task_to_resource_edge| task_to_resource_edge.target).collect::<Vec<_>>();
-                        
-                        // if the current resource is "written to", then the new acces MUST become Access::ReadWrite instead
-                        if written_to_resources_by_next_task_node.iter().map(|next_resource_node| self.graph.get_node_a(*next_resource_node).0).map(|temporal_virtual_resource| VirtualResource(temporal_virtual_resource.0)).any(|x| x == virtual_resource) {
-                            new_access = Access::ReadWrite;
-                        }
-                    }
-
-                    tmp_flush_resource_states.push(Barrier {
-                        resource: virtual_resource,
-                        from: previous_access,
-                        to: new_access,
-                    });
-                },
-                Either::B(index_b) => {
-                    assert_eq!(pass, CurrentPass::Tasks);
-                    let task = self.graph.get_node_b(index_b);
-                    dbg!("TASK!!");
-                    
-                    let outgoing_edges = self.graph.edges_directed_outgoing_node_b(index_b);
+                /*
+                let entry = resource_states.entry(*resource).or_insert(State::None);
                 
-                    for edge in outgoing_edges {
-                        queue.push_back(TraversalNode {
-                            node_index: Either::A(edge.target),
-                        });
+                if *entry == State::None {
+                    // barrier from UNDEFINED/NONE to TARGET
+                    *entry = match to {
+                        Access::Write => State::Write,
+                        Access::Read => State::Read,
+                    } 
+                }
+                */
 
-                        /*
-                        let resource = self.graph.get_node_a(edge.target);
-                        let temporal_virtual_resource = &resource.0;
-                        let virtual_resource = VirtualResource(temporal_virtual_resource.0);
-
-                        let entry = states.entry(virtual_resource);
-                        let access = entry.or_insert(Access::Write);
-
-                        tmp_flush_resource_states.push(Barrier {
-                            resource: virtual_resource,
-                            from: previous_access,
-                            to: new_access,
-                        });
-                        */
-                    }
-                },
+                if visited.insert(edge.target()) {
+                    nodes.push_back(TraversalNode { node_index: edge.target(), depth: depth + 1 });
+                }
             }
         }
 
-        // start at the root resource nodes
-        // find the next tasks that consume the resource nodes
-        // visit those task nodes
-        // look at the nodes that are outputted by these task nodes
-        // repeat????
-        // ????
-        // profit
+
+        dbg!(passes);
+        */
+        todo!()
     }
 }
 
+pub struct CompiledTaskGraph {}
 
+#[test]
+fn edge_case() {
+    let buffer = VirtualResource("buffer");
+    let buffer2 = VirtualResource("buffer2");
+    
+    let mut task_graph = TaskGraph::default();
+    task_graph.add(ComputeTaskBuilder::new()
+        .write(buffer)
+        .dispatch()
+    );
+    
+    task_graph.add(ComputeTaskBuilder::new()
+        .read(buffer)
+        .write(buffer2)
+        .dispatch()
+    );
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Access {
-    None,
-    Everything,
-    Write,
-    Read,
-    ReadWrite,
+    task_graph.add(ComputeTaskBuilder::new()
+        .read(buffer)
+        .read(buffer2)
+        .dispatch()
+    );
+
+    task_graph.compile();
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Barrier {
-    resource: VirtualResource,
-    from: Access,
-    to: Access,
+
+#[test]
+fn pipeline() {
+    let buffer = VirtualResource("buffer");
+    
+    let mut task_graph = TaskGraph::default();
+    task_graph.add(ComputeTaskBuilder::new()
+        .read(buffer)
+        .write(buffer)
+        .dispatch() 
+    );
+    
+    task_graph.add(ComputeTaskBuilder::new()
+        .read(buffer)
+        .write(buffer)
+        .dispatch()
+    );
+
+    task_graph.add(ComputeTaskBuilder::new()
+        .read(buffer)
+        .write(buffer)
+        .dispatch()
+    );
+
+    task_graph.compile();
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Command {
-    Barrier {
-        resource: VirtualResource,
-        from: Access,
-        to: Access,
-    },
-    Dispatch {
-        task_index: usize,
-    },
+#[test]
+fn parallel_read() {
+    let buffer = VirtualResource("buffer");
+    
+    let mut task_graph = TaskGraph::default();
+    task_graph.add(ComputeTaskBuilder::new()
+        .read(buffer)
+        .dispatch()
+    );
+    
+    task_graph.add(ComputeTaskBuilder::new()
+        .read(buffer)
+        .dispatch()
+    );
+
+    task_graph.add(ComputeTaskBuilder::new()
+        .write(buffer)
+        .dispatch()
+    );
+
+    task_graph.compile();
 }
-
-
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
-struct VirtualResource(&'static str);
-
-#[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
-struct TemporalVirtualResource(&'static str, u32);
-
 
 
 #[test]
@@ -282,15 +280,14 @@ fn test_task_graph() {
     );
     
     task_graph.add(ComputeTaskBuilder::new()
-        .read_write(buffer)
+        .write(buffer)
         .dispatch()
     );
-
 
     task_graph.add(ComputeTaskBuilder::new()
         .read(buffer)
         .dispatch()
     );
 
-    task_graph.compile(vec![buffer]);
+    task_graph.compile();
 }
