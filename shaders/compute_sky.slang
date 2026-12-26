@@ -9,10 +9,10 @@
 [numthreads(8, 8, 1)]
 void write_clouds(uint3 id: SV_DispatchThreadID) {
     float2 uv = id.xy / (float)CLOUDS_RESOLUTION;
-    
-    let uniform_thing = storage_buffers_readonly[UNIFORM_BUFFER_THINGY_IDX].Load<UniformThing>(0);
-    float3 sun = uniform_thing.sun.xyz;
-    float time = uniform_thing.time;
+
+    uniforms = storage_buffers_readonly[UNIFORM_BUFFER_THINGY_IDX].Load<UniformThing>(0);
+    float3 sun = uniforms.sun.xyz;
+    float time = uniforms.time;
 
     float2 pos = (uv-0.5) * 8000;
 
@@ -96,9 +96,9 @@ float3 uv_coords_to_ray_dir(float2 uv, int cubemap_face) {
 void write_skybox(uint3 id: SV_DispatchThreadID, uint3 gid: SV_GroupID) {
     float2 uv = ((id.xy / (float)SKYBOX_RESOLUTION) * 2.0 - 1.0);
 
-    let uniform_thing = storage_buffers_readonly[UNIFORM_BUFFER_THINGY_IDX].Load<UniformThing>(0);
-    float3 sun = uniform_thing.sun.xyz;
-    float time = uniform_thing.time;
+    uniforms = storage_buffers_readonly[UNIFORM_BUFFER_THINGY_IDX].Load<UniformThing>(0);
+    float3 sun = uniforms.sun.xyz;
+    float time = uniforms.time;
 
     
     float3 ray_dir = uv_coords_to_ray_dir(uv, gid.z);
@@ -127,9 +127,9 @@ void blur_skybox_ambient(uint3 id: SV_DispatchThreadID, uint3 gid: SV_GroupID, u
     GroupMemoryBarrierWithGroupSync();
 
     float2 uv = ((gid.xy / (float)AMBIENT_SKYBOX_RESOLUTION) * 2.0 - 1.0);
-    let uniform_thing = storage_buffers_readonly[UNIFORM_BUFFER_THINGY_IDX].Load<UniformThing>(0);
-    float3 sun = uniform_thing.sun.xyz;
-    float time = uniform_thing.time;
+    uniforms = storage_buffers_readonly[UNIFORM_BUFFER_THINGY_IDX].Load<UniformThing>(0);
+    float3 sun = uniforms.sun.xyz;
+    float time = uniforms.time;
 
     float3 ray_dir = uv_coords_to_ray_dir(uv, id.z);
 

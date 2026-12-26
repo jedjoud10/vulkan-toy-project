@@ -807,7 +807,7 @@ fn create_context_test_task_graph() {
                 ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
                 fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
 
-                compiled.execute(HashMap::from_iter(std::iter::once((resource, buffer.buffer))), HashMap::new(), ctx, &mut fif.per_frame_data, &());
+                compiled.execute(HashMap::from_iter(std::iter::once((resource, buffer.buffer))), HashMap::new(), ctx, &mut fif.per_frame_data, &mut ());
 
                 ctx.device.end_command_buffer(cmd).unwrap();
             });
