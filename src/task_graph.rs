@@ -121,19 +121,16 @@ impl<U> ComputeTaskBuilder<U> {
 }
 
 
-pub struct PresentTaskBuilder<U>(Task<U>);
-impl<U> PresentTaskBuilder<U> {
-    pub fn present(swapchain: VirtualImage) -> Self {
-        Self(Task {
+pub struct PresentTaskBuilder;
+impl PresentTaskBuilder {
+    pub fn present<U>(swapchain: VirtualImage) -> Task<U> {
+        Task::<U> {
             _type: TaskType::Present,
             reads: Default::default(),
             writes: vec![swapchain.into()],
             attachment_writes: vec![(swapchain.into(), vk::ImageLayout::PRESENT_SRC_KHR)],
             callback: None
-        })
-    }
-    pub fn dispatch(self) -> Task<U> {
-        self.0
+        }
     }
 }
 
@@ -175,9 +172,9 @@ impl<U> GraphicsTaskBuilder<U> {
     }
 }
 
-pub struct TransferTaskBuilder<U>(Task<U>);
-impl<U> TransferTaskBuilder<U> {
-    pub(crate) fn clear_buffer(buffer: VirtualBuffer) -> Task<U> {
+pub struct TransferTaskBuilder;
+impl TransferTaskBuilder {
+    pub(crate) fn clear_buffer<U>(buffer: VirtualBuffer) -> Task<U> {
         Task {
             _type: TaskType::Transfer,
             reads: vec![],
@@ -191,7 +188,7 @@ impl<U> TransferTaskBuilder<U> {
         }
     }
 
-    pub(crate) fn write_buffer(buffer: VirtualBuffer, data: Vec<u8>) -> Task<U> {
+    pub(crate) fn write_buffer<U>(buffer: VirtualBuffer, data: Vec<u8>) -> Task<U> {
         Task {
             _type: TaskType::Transfer,
             reads: vec![],
@@ -205,7 +202,30 @@ impl<U> TransferTaskBuilder<U> {
         }
     }
 
-    pub(crate) fn copy_buffer_to_buffer(src: VirtualBuffer, dst: VirtualBuffer, src_offset: u64, dst_offset: u64, size: u64) -> Task<U> {
+    pub(crate) fn clear_image<U>(image: VirtualImage) -> Task<U> {
+        Task {
+            _type: TaskType::Transfer,
+            reads: vec![],
+            writes: vec![image.into()],
+            attachment_writes: vec![(image.into(), vk::ImageLayout::TRANSFER_DST_OPTIMAL)],
+            callback: Some(Box::new(move |ctx, fif, resources, _| unsafe {
+                let (image, image_view) = resources.get_image(image);
+
+                let ranges = [
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .base_array_layer(0)
+                        .base_mip_level(0)
+                        .level_count(vk::REMAINING_MIP_LEVELS)
+                        .layer_count(vk::REMAINING_ARRAY_LAYERS)
+                ];
+
+                ctx.device.cmd_clear_color_image(fif.cmd, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &vk::ClearColorValue::default(), &ranges);
+            })),
+        }
+    }
+
+    pub(crate) fn copy_buffer_to_buffer<U>(src: VirtualBuffer, dst: VirtualBuffer, src_offset: u64, dst_offset: u64, size: u64) -> Task<U> {
         Task {
             _type: TaskType::Transfer,
             reads: vec![src.into()],

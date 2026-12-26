@@ -1,0 +1,267 @@
+[src/task_graph.rs:669:13] pass = Task {
+    nodes: [
+        NodeIndex(0),
+    ],
+}
+[src/task_graph.rs:669:13] pass = Barrier {
+    barriers: {
+        Image(
+            VirtualImage(
+                "bloom",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                UNDEFINED,
+            ),
+            dst_image_layout: Some(
+                TRANSFER_DST_OPTIMAL,
+            ),
+            src_stage_mask: ALL_COMMANDS,
+            dst_stage_mask: ALL_TRANSFER,
+            src_access_mask: MEMORY_WRITE,
+            dst_access_mask: TRANSFER_READ | TRANSFER_WRITE,
+        },
+    },
+}
+[src/task_graph.rs:669:13] pass = Task {
+    nodes: [
+        NodeIndex(4),
+    ],
+}
+[src/task_graph.rs:669:13] pass = Barrier {
+    barriers: {
+        Image(
+            VirtualImage(
+                "skybox",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                UNDEFINED,
+            ),
+            dst_image_layout: Some(
+                GENERAL,
+            ),
+            src_stage_mask: ALL_COMMANDS,
+            dst_stage_mask: COMPUTE_SHADER,
+            src_access_mask: MEMORY_WRITE,
+            dst_access_mask: SHADER_READ | SHADER_WRITE,
+        },
+        Image(
+            VirtualImage(
+                "clouds",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                UNDEFINED,
+            ),
+            dst_image_layout: Some(
+                GENERAL,
+            ),
+            src_stage_mask: ALL_COMMANDS,
+            dst_stage_mask: COMPUTE_SHADER,
+            src_access_mask: MEMORY_WRITE,
+            dst_access_mask: SHADER_READ | SHADER_WRITE,
+        },
+    },
+}
+[src/task_graph.rs:669:13] pass = Task {
+    nodes: [
+        NodeIndex(1),
+    ],
+}
+[src/task_graph.rs:669:13] pass = Barrier {
+    barriers: {
+        Image(
+            VirtualImage(
+                "skybox",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                GENERAL,
+            ),
+            dst_image_layout: Some(
+                GENERAL,
+            ),
+            src_stage_mask: COMPUTE_SHADER,
+            dst_stage_mask: COMPUTE_SHADER,
+            src_access_mask: SHADER_READ | SHADER_WRITE,
+            dst_access_mask: SHADER_READ,
+        },
+        Image(
+            VirtualImage(
+                "ambient-skybox",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                UNDEFINED,
+            ),
+            dst_image_layout: Some(
+                GENERAL,
+            ),
+            src_stage_mask: ALL_COMMANDS,
+            dst_stage_mask: COMPUTE_SHADER,
+            src_access_mask: MEMORY_WRITE,
+            dst_access_mask: SHADER_READ | SHADER_WRITE,
+        },
+    },
+}
+[src/task_graph.rs:669:13] pass = Task {
+    nodes: [
+        NodeIndex(2),
+    ],
+}
+[src/task_graph.rs:669:13] pass = Barrier {
+    barriers: {
+        Image(
+            VirtualImage(
+                "ambient-skybox",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                GENERAL,
+            ),
+            dst_image_layout: Some(
+                GENERAL,
+            ),
+            src_stage_mask: COMPUTE_SHADER,
+            dst_stage_mask: ALL_GRAPHICS,
+            src_access_mask: SHADER_READ | SHADER_WRITE,
+            dst_access_mask: SHADER_READ,
+        },
+        Image(
+            VirtualImage(
+                "depth",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                UNDEFINED,
+            ),
+            dst_image_layout: Some(
+                DEPTH_ATTACHMENT_OPTIMAL,
+            ),
+            src_stage_mask: ALL_COMMANDS,
+            dst_stage_mask: ALL_GRAPHICS,
+            src_access_mask: MEMORY_WRITE,
+            dst_access_mask: DEPTH_STENCIL_ATTACHMENT_READ | DEPTH_STENCIL_ATTACHMENT_WRITE,
+        },
+        Image(
+            VirtualImage(
+                "rendered",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                UNDEFINED,
+            ),
+            dst_image_layout: Some(
+                COLOR_ATTACHMENT_OPTIMAL,
+            ),
+            src_stage_mask: ALL_COMMANDS,
+            dst_stage_mask: ALL_GRAPHICS,
+            src_access_mask: MEMORY_WRITE,
+            dst_access_mask: COLOR_ATTACHMENT_READ | COLOR_ATTACHMENT_WRITE,
+        },
+        Image(
+            VirtualImage(
+                "clouds",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                GENERAL,
+            ),
+            dst_image_layout: Some(
+                GENERAL,
+            ),
+            src_stage_mask: COMPUTE_SHADER,
+            dst_stage_mask: ALL_GRAPHICS,
+            src_access_mask: SHADER_READ | SHADER_WRITE,
+            dst_access_mask: SHADER_READ,
+        },
+    },
+}
+[src/task_graph.rs:669:13] pass = Task {
+    nodes: [
+        NodeIndex(3),
+    ],
+}
+[src/task_graph.rs:669:13] pass = Barrier {
+    barriers: {
+        Image(
+            VirtualImage(
+                "bloom",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                TRANSFER_DST_OPTIMAL,
+            ),
+            dst_image_layout: Some(
+                GENERAL,
+            ),
+            src_stage_mask: ALL_TRANSFER,
+            dst_stage_mask: COMPUTE_SHADER,
+            src_access_mask: TRANSFER_READ | TRANSFER_WRITE,
+            dst_access_mask: SHADER_READ,
+        },
+        Image(
+            VirtualImage(
+                "swapchain",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                UNDEFINED,
+            ),
+            dst_image_layout: Some(
+                GENERAL,
+            ),
+            src_stage_mask: ALL_COMMANDS,
+            dst_stage_mask: COMPUTE_SHADER,
+            src_access_mask: MEMORY_WRITE,
+            dst_access_mask: SHADER_READ | SHADER_WRITE,
+        },
+        Image(
+            VirtualImage(
+                "rendered",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                COLOR_ATTACHMENT_OPTIMAL,
+            ),
+            dst_image_layout: Some(
+                GENERAL,
+            ),
+            src_stage_mask: ALL_GRAPHICS,
+            dst_stage_mask: COMPUTE_SHADER,
+            src_access_mask: COLOR_ATTACHMENT_READ | COLOR_ATTACHMENT_WRITE,
+            dst_access_mask: SHADER_READ,
+        },
+    },
+}
+[src/task_graph.rs:669:13] pass = Task {
+    nodes: [
+        NodeIndex(5),
+    ],
+}
+[src/task_graph.rs:669:13] pass = Barrier {
+    barriers: {
+        Image(
+            VirtualImage(
+                "swapchain",
+            ),
+        ): Barrier {
+            src_image_layout: Some(
+                GENERAL,
+            ),
+            dst_image_layout: Some(
+                PRESENT_SRC_KHR,
+            ),
+            src_stage_mask: COMPUTE_SHADER,
+            dst_stage_mask: 0,
+            src_access_mask: SHADER_READ | SHADER_WRITE,
+            dst_access_mask: 0,
+        },
+    },
+}
+[src/task_graph.rs:669:13] pass = Task {
+    nodes: [
+        NodeIndex(6),
+    ],
+}

@@ -109,7 +109,7 @@ void write_swapchain_image(uint3 id: SV_DispatchThreadID, uniform PostProcessPus
    
     SamplerState sampler = samplers[LINEAR_CLAMPED_SAMPLER_IDX];
 
-    float bloom_strength = 0.05;
+    float bloom_strength = 0.1;
     float3 bloom = entire_bloom_image.SampleLevel(sampler, screen_uvs, 2.0).xyz * bloom_strength;
 
     float3 col = pow(aces(final_colour + bloom), 1/2.2);
@@ -140,7 +140,8 @@ static const float GAUSSIAN_KERNEL_3X3[9] = {
     1.0 / 16.0,
 };
 
-static const float MIN_BLOOM_THRESHOLD = 0.3;
+static const float MIN_LOWER_BLOOM_THRESHOLD = 0.8;
+static const float MIN_UPPER_BLOOM_THRESHOLD = 1.2;
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -156,10 +157,15 @@ void bloom_downsample(uint3 id: SV_DispatchThreadID, uniform float2 previous_blo
             float2 offset = float2(x,y);
             float2 uvs = ((float2)(id.xy * 2) + offset * 2.0 + 1) / previous_bloom_mip_resolution;
             float4 loaded = max(previous_bloom_mip.Sample(sampler, uvs), 0);
-            
-            if (length(loaded) > MIN_BLOOM_THRESHOLD) {
-                float kernel_strength = GAUSSIAN_KERNEL_3X3[(x+1) * 3 + (y+1)];
-                sum += clamp(loaded * kernel_strength, 0, 1000);
+
+            // FIXME: shouldn't this be luminance instead of the length for the colour?
+            float scalar = length(loaded);
+
+            if (scalar > MIN_LOWER_BLOOM_THRESHOLD) {
+                let factor = (scalar - MIN_LOWER_BLOOM_THRESHOLD) / (MIN_UPPER_BLOOM_THRESHOLD - MIN_LOWER_BLOOM_THRESHOLD);
+
+                float kernel_strength = GAUSSIAN_KERNEL_3X3[(x + 1) * 3 + (y + 1)];
+                sum += clamp(loaded * kernel_strength * saturate(factor), 0, 1000);
             }
         }
     }

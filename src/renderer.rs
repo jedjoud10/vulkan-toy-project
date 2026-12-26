@@ -1514,7 +1514,12 @@ impl InternalApp {
 
 
             }).dispatch();
-        task_graph.add(bloom_pass);
+
+        if (self.wireframe) {
+            task_graph.add(bloom_pass);
+        } else {
+            task_graph.add(crate::task_graph::TransferTaskBuilder::clear_image(virtual_rendered_bloom));
+        }
 
         let post_process_pass = crate::task_graph::ComputeTaskBuilder::new()
             .read(virtual_rendered_bloom)
@@ -1551,8 +1556,7 @@ impl InternalApp {
             }).dispatch();
         task_graph.add(post_process_pass);
 
-        let present_pass = crate::task_graph::PresentTaskBuilder::present(virtual_swapchain);
-        task_graph.add(present_pass.dispatch());
+        task_graph.add(crate::task_graph::PresentTaskBuilder::present(virtual_swapchain));
         /*
 
 
@@ -1650,29 +1654,10 @@ impl InternalApp {
         
         virtual_images.insert(virtual_swapchain, crate::task_graph::PhysicalImage { image: swapchain_image, subresource_range: subresource_range, image_view: swapchain_image_view });
         
-
         compiled.execute(virtual_buffers, virtual_images, &self.context, &mut per_frame_data, &self);
 
-        
-        let PerFrameData {
-            main_descriptor_set,
-            end_fence,
-            cmd,
-            query_pool,
-            pipeline_statistics_query_pool,
-            scratch_buffer,
-            present_complete_semaphore,
-            other_data,
-        } = &mut per_frame_data;
 
-        let main_descriptor_set = *main_descriptor_set;
-        let cmd = *cmd;
-        let end_fence = *end_fence;
-        let present_complete_semaphore = *present_complete_semaphore; 
-
-        
-        // self.context.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::ENTIRE_FRAME_QUERY_FINISH);
-        self.context.device.end_command_buffer(cmd).unwrap();
+        self.context.device.end_command_buffer(per_frame_data.cmd).unwrap();
         let now = Instant::now();
         self.last_frame_cpu_cmd_record_duration = now - cpu_cmd_record_start;
 
