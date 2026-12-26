@@ -6,6 +6,9 @@ use std::collections::HashMap;
 pub struct ShaderCompilationResult {
     pub compiled: HashMap<String, Vec<u8>>,
     pub time_taken: f32,
+    pub num_shaders_compiled: usize,
+    pub num_shaders_skipped: usize,
+    pub num_shaders_errors: usize,
 }
 
 #[cfg(not(feature = "shader-hot-reload"))]
@@ -15,7 +18,7 @@ pub mod compiler {
 
     // TODO: implement some sort of caching system that avoid recompiling shaders that have already been compiled
     // compiles shaders that are actually used by pipelines. does NOT compile unused shaders
-    pub fn compile_required_shaders(panic_on_error: bool, pipelines: &[crate::pipeline::PipelineCreateSettings]) -> Result<ShaderCompilationResult, ()> {
+    pub fn compile_required_shaders(force_clean: bool, pipelines: &[crate::pipeline::PipelineCreateSettings]) -> Result<ShaderCompilationResult, ShaderCompilationResult> {
         let compiled = HashMap::from_iter(
             pipelines.iter().map(|pipeline| {
                 // TODO: handle errors more elegantly
@@ -27,7 +30,13 @@ pub mod compiler {
             })
         );
 
-        Ok(ShaderCompilationResult { compiled, time_taken: 0f32 })
+        Ok(ShaderCompilationResult {
+            compiled,
+            time_taken: 0f32,
+            num_shaders_compiled: 0,
+            num_shaders_errors: 0,
+            num_shaders_skipped: 0,
+        })
     }
 }
 
@@ -36,7 +45,7 @@ pub mod compiler {
 pub mod compiler {
     use rayon::iter::{IntoParallelIterator, Once, ParallelIterator};
     use std::{
-        borrow::Cow, cell::{Cell, LazyCell, OnceCell, RefCell}, collections::HashMap, env, ffi::CString, fs::{self, DirEntry, File}, io::Write, path::{Path, PathBuf}
+        borrow::Cow, cell::{Cell, LazyCell, OnceCell, RefCell}, collections::HashMap, env, ffi::CString, fs::{self, DirEntry, File}, io::Write, path::{Path, PathBuf}, sync::{LazyLock, Mutex}, time::SystemTime
     };
 
     use super::*;
@@ -48,12 +57,23 @@ pub mod compiler {
         static THREAD_LOCAL_GLOBAL_SESSION: OnceCell<GlobalSession> = OnceCell::new();
     }
 
+    #[derive(Default)]
+    struct CachedModuleDeps {
+        paths_and_last_write_time: HashMap<String, SystemTime>
+    }
+
+    #[derive(Default)]
+    struct ShaderCache {
+        file_name_to_dependency_file_paths: HashMap<String, CachedModuleDeps>,
+    }
+
+    static SHADER_COMPILATION_CACHE: LazyLock<Mutex<ShaderCache>> = LazyLock::new(|| Mutex::new(ShaderCache::default()));
+
+    // returns None if the module's dependent files have not changed since last compilation
     fn load_module(session: &Session, file_name: &str) -> CompiledEntry {
         fn inner(session: &Session, file_name: &str) -> shader_slang::Result<Option<(String, Vec<u8>)>> {
             let file_name_with_extension = &format!("{file_name}.slang");
 
-            // ok this caching idea failed pretty quickly because if we want to get the dependencies of each file we have to load the module already, which is the expensive part
-            // we might need to implement our own dependency parser so that we can avoid feeding it to sland immediately.
             log::debug!("loading module for file '{}'", file_name_with_extension);
             let module: Module = session.load_module(file_name_with_extension)?;
 
@@ -79,6 +99,15 @@ pub mod compiler {
             let linked_program = program.link()?;
             let shader_bytecode = linked_program.target_code(0)?;
             let raw = shader_bytecode.as_slice();
+
+            let mut shader_cache = SHADER_COMPILATION_CACHE.lock().unwrap();
+            let entry = shader_cache.file_name_to_dependency_file_paths.entry(file_name.to_owned()).or_default();
+            for dep_path in module.dependency_file_paths() {
+                let path = Path::new(dep_path);
+                let file = std::fs::metadata(path).unwrap();
+                let write_time = file.modified().unwrap();
+                entry.paths_and_last_write_time.insert(dep_path.to_string(), write_time);
+            }
 
             return Ok(Some((file_name.to_string(), raw.to_vec())));
         }
@@ -110,7 +139,7 @@ pub mod compiler {
 
     // TODO: implement some sort of caching system that avoid recompiling shaders that have already been compiled
     // compiles shaders that are actually used by pipelines. does NOT compile unused shaders
-    pub fn compile_required_shaders(panic_on_error: bool, pipelines: &[crate::pipeline::PipelineCreateSettings]) -> Result<ShaderCompilationResult, ()> {
+    pub fn compile_required_shaders(force_clean: bool, pipelines: &[crate::pipeline::PipelineCreateSettings]) -> Result<ShaderCompilationResult, ShaderCompilationResult> {
         log::info!("compiling slang shaders");
         let start = std::time::Instant::now();
 
@@ -133,6 +162,40 @@ pub mod compiler {
                 entries.push(entry);
             }
         }
+
+        // if we are forcing a clean recompilation, we cannot skip compiling unmodified shaders
+        let pre_retain_count = entries.len();
+        let num_total = pre_retain_count;
+        let mut post_retain_count = num_total;
+
+        if !force_clean {
+            // get rid of entries that will be skipped because of unchanged dependencies
+            let shader_cache = SHADER_COMPILATION_CACHE.lock().unwrap();
+            entries.retain(|entry| {
+                let mut should_compile = false;
+                let file_name = entry.file_name().into_string().unwrap();
+                let file_name = file_name.split(".").next().unwrap();
+
+                // if the entry is not in the cache, it must be compiled
+                if let Some(deps) = shader_cache.file_name_to_dependency_file_paths.get(file_name) {
+                    // check if ALL dependency files have NOT BEEN changed since last time
+                    for (dep_path, last_write_time) in deps.paths_and_last_write_time.iter() {
+                        let dep_path = Path::new(dep_path);
+                        let file = std::fs::metadata(dep_path).unwrap();
+                        let write_time = file.modified().unwrap();
+                        should_compile |= write_time > *last_write_time;
+                    }
+
+                    should_compile
+                } else {
+                    true
+                }
+            });
+            drop(shader_cache);
+            let post_retain_count = entries.len();
+        }
+        
+        let num_skipped = pre_retain_count-post_retain_count;
 
         // running this on multiple threads does help, but we incur the cost of creating a GlobalSession for EACH thread
         // plus, shared files that are imported will be re-compiled. uggggghhh this sucks
@@ -184,7 +247,8 @@ pub mod compiler {
         }).collect::<Vec<CompiledEntry>>();
 
         let mut compiled = HashMap::<String, Vec<u8>>::new();
-
+        
+        let mut num_errored = 0;
         for result in compiled_entries {
 
             match result {
@@ -195,11 +259,7 @@ pub mod compiler {
                     log::error!("shader compilation error for module '{file_name}'");
                     log::error!("{}", err);
 
-                    if panic_on_error {
-                        panic!()
-                    }
-
-                    return Err(());
+                    num_errored += 1;
                 },
                 _ => {}
             }
@@ -211,9 +271,24 @@ pub mod compiler {
         let time_taken = (end-start).as_secs_f32();
 
         log::info!("compiled {} shaders in {:.2}s", compiled.len(), time_taken);
-        Ok(ShaderCompilationResult {
-            compiled,
-            time_taken,
-        })
+
+        if num_errored > 0 {
+            Err(ShaderCompilationResult {
+                compiled,
+                time_taken,
+                num_shaders_compiled: num_total-num_skipped,
+                num_shaders_skipped: num_skipped,
+                num_shaders_errors: num_errored,
+            })
+        } else {
+            Ok(ShaderCompilationResult {
+                compiled,
+                time_taken,
+                num_shaders_compiled: num_total-num_skipped,
+                num_shaders_skipped: num_skipped,
+                num_shaders_errors: 0,
+            })
+        }
+
     }
 }

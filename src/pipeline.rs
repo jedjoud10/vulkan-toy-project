@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ffi::CString, ops::{Deref, Index}, str::FromStr};
+use std::{collections::{HashMap, HashSet}, ffi::CString, ops::{Deref, Index}, str::FromStr};
 
 use lye::{TaggedStructure, vk};
 use bytemuck::{Pod, Zeroable};
@@ -471,27 +471,38 @@ pub struct PipelineCompilationContext {
     pub main_pipeline_layout: vk::PipelineLayout,
 }
 
+#[derive(Clone, Copy)]
+pub struct PipelineCompilationStats {
+    pub time_taken: f32,
+    pub num_shaders_compiled: usize,
+    pub num_shaders_skipped: usize,
+    pub num_shaders_errors: usize,
+}
+
 struct PipelineCompilationResult {
     graphics_pipelines: HashMap<&'static str, GenericGraphicsPipeline>,
     compute_pipelines: HashMap<&'static str, GenericComputePipeline>,
-    time_taken: f32,
+    stats: PipelineCompilationStats,
+    errored: bool,
+}
+
+struct RecompilationRequest {
+    force_clean: bool
 }
 
 pub struct DedicatedPipelineRecompiler {
     thread: std::thread::JoinHandle<()>,
-    request_channel: crossbeam::channel::Sender<()>,
-    result_channel: crossbeam::channel::Receiver<Option<PipelineCompilationResult>>,
+    request_channel: crossbeam::channel::Sender<RecompilationRequest>,
+    result_channel: crossbeam::channel::Receiver<PipelineCompilationResult>,
     pub recompiling: bool,
-    pub errored: bool,
-    pub last_time_taken: f32,
+    pub last_stats: Option<PipelineCompilationStats>,
 }
 
 impl DedicatedPipelineRecompiler {
-    pub fn request(&mut self) {
+    pub fn request(&mut self, force_clean: bool) {
         if !self.recompiling {
-            self.request_channel.send(()).unwrap();
+            self.request_channel.send(RecompilationRequest { force_clean }).unwrap();
             self.recompiling = true;
-            self.errored = false;
         }
     }
 
@@ -499,12 +510,12 @@ impl DedicatedPipelineRecompiler {
         self.recompiling = false;
         let result = self.result_channel.recv().unwrap();
 
-        if let Some(result) = result {
+        if result.errored {
+            panic!("error during initial shader compilation");
+        } else {
             graphics.extend(result.graphics_pipelines);
             compute.extend(result.compute_pipelines);
-            self.last_time_taken = result.time_taken;
-        } else {
-            panic!("error during initial shader compilation");
+            self.last_stats = Some(result.stats);
         }
     }
 
@@ -514,24 +525,29 @@ impl DedicatedPipelineRecompiler {
         }
 
         if let Ok(result) = self.result_channel.try_recv() {
-            if let Some(result) = result {
+            if !result.errored {
                 device.device_wait_idle().unwrap();
-                
-                for (_, graphic_pipeline) in graphics.drain() {
-                    graphic_pipeline.destroy(device);
-                }
-            
-                for (_, compute_pipeline) in compute.drain() {
-                    compute_pipeline.destroy(device);
-                }
 
-                graphics.extend(result.graphics_pipelines);
-                compute.extend(result.compute_pipelines);
-                self.last_time_taken = result.time_taken;
-                self.errored = false;
+                for (k, new_graphics_pipeline) in result.graphics_pipelines {
+                    let old_graphics_pipeline = graphics.insert(k, new_graphics_pipeline);
+                
+                    if let Some(old) = old_graphics_pipeline{
+                        old.destroy(device);
+                    }
+                }
+                
+                for (k, new_compute_pipeline) in result.compute_pipelines {
+                    let old_compute_pipeline = compute.insert(k, new_compute_pipeline);
+                
+                    if let Some(old) = old_compute_pipeline{
+                        old.destroy(device);
+                    }
+                }
+                
+                self.last_stats = Some(result.stats);
             } else {
                 log::error!("hot-reload shader compilation failed. check logs for shader errors");
-                self.errored = true;
+                self.last_stats = Some(result.stats);
             }
 
             self.recompiling = false;
@@ -540,14 +556,14 @@ impl DedicatedPipelineRecompiler {
 }
 
 pub fn spool_up_dedicated_compilation_thread(settings: Vec<PipelineCreateSettings>, compiler: PipelineCompilationContext) -> DedicatedPipelineRecompiler {
-    let (tx_req, rx_req) = crossbeam::channel::unbounded::<()>();
-    let (tx_res, rx_res) = crossbeam::channel::unbounded::<Option<PipelineCompilationResult>>();
+    let (tx_req, rx_req) = crossbeam::channel::unbounded::<RecompilationRequest>();
+    let (tx_res, rx_res) = crossbeam::channel::unbounded::<PipelineCompilationResult>();
 
     let thread = std::thread::spawn(move || {
         loop {                
-            if rx_req.recv().is_ok() {
+            if let Ok(recomp_req) = rx_req.recv() {
                 let result = unsafe {
-                    compile_pipelines(&settings, &compiler, false)
+                    compile_pipelines(&settings, &compiler, recomp_req)
                 };
 
                 tx_res.send(result).unwrap();
@@ -560,34 +576,43 @@ pub fn spool_up_dedicated_compilation_thread(settings: Vec<PipelineCreateSetting
         request_channel: tx_req,
         result_channel: rx_res,
         recompiling: false,
-        last_time_taken: 0f32,
-        errored: false,
+        last_stats: None,
     }
 }
 
 unsafe fn compile_pipelines(
     settings: &[PipelineCreateSettings],
     compiler: &PipelineCompilationContext,
-    first_time: bool,
-) -> Option<PipelineCompilationResult> {
-    let compiled = crate::shader_compiler::compiler::compile_required_shaders(first_time, settings);
+    recomp_req: RecompilationRequest,
+) -> PipelineCompilationResult {
+    let compiled = crate::shader_compiler::compiler::compile_required_shaders(recomp_req.force_clean, settings);
 
     let crate::shader_compiler::ShaderCompilationResult {
         compiled,
         time_taken,
+        num_shaders_compiled,
+        num_shaders_skipped,
+        num_shaders_errors,
     } = match compiled {
         Ok(data) => data,
-        Err(_) => {
-            return None;
+        Err(data) => {
+            return PipelineCompilationResult {
+                graphics_pipelines: Default::default(),
+                compute_pipelines: Default::default(),
+                stats: PipelineCompilationStats { time_taken: data.time_taken, num_shaders_compiled: data.num_shaders_compiled, num_shaders_skipped: data.num_shaders_skipped, num_shaders_errors: data.num_shaders_errors },
+                errored: true,
+            };
         },
     };
 
     // compile the pipelines in parallel
     // ouug shii :eyes:
     log::info!("creating pipelines...");
-    let generic_pipelines = settings.into_par_iter().map(|setting| {
+    let generic_pipelines = settings.into_par_iter().filter_map(|setting| {
         let spv_file_name = setting.file_name_without_extension;
-        let raw_bytes = &compiled[spv_file_name];
+
+        // it is possible that the pipeline was not recompiled (cached and its dependencies have not been updated)
+        let raw_bytes = compiled.get(spv_file_name)?;
     
         let len = raw_bytes.len();
         assert!(len.is_multiple_of(4));
@@ -600,7 +625,7 @@ unsafe fn compile_pipelines(
 
         let raw_words = &vec;
         let pipeline = create_generic_pipeline(raw_words, &compiler.device, &compiler.debug_marker, compiler.main_pipeline_layout, setting);
-        (spv_file_name, pipeline)
+        Some((spv_file_name, pipeline))
     }).collect::<Vec<_>>();
 
 
@@ -608,7 +633,8 @@ unsafe fn compile_pipelines(
     let mut result = PipelineCompilationResult {
         graphics_pipelines: Default::default(),
         compute_pipelines: Default::default(),
-        time_taken,
+        stats: PipelineCompilationStats { time_taken, num_shaders_compiled, num_shaders_skipped, num_shaders_errors },
+        errored: false,
     };
 
     for (spv_file_name, pipeline) in generic_pipelines {
@@ -618,5 +644,5 @@ unsafe fn compile_pipelines(
         }
     }
 
-    Some(result)
+    result
 }

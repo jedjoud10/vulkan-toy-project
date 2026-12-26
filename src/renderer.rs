@@ -314,8 +314,10 @@ impl InternalApp {
             self.toggles_bitmask ^= 16;
         }
 
+        let shift = self.input.get_button(Button::Keyboard(KeyCode::ShiftLeft)).held();
+
         if self.input.get_button(Button::Keyboard(KeyCode::KeyR)).pressed() {
-            self.context.recompiler.request();
+            self.context.recompiler.request(shift);
         }
 
         if self.input.get_button(Button::Keyboard(KeyCode::KeyK)).pressed() {
@@ -490,12 +492,14 @@ impl InternalApp {
         if self.context.recompiler.recompiling {
             dbgtext_writeln!(&mut self.debug_text, "SHADERS RECOMPILING ...");
         } else {
-            if self.context.recompiler.errored {
+            let stats = self.context.recompiler.last_stats.unwrap();
+
+            if stats.num_shaders_errors > 0 {
                 dbgtext_writeln!(&mut self.debug_text, "SHADER COMPILATION ERROR CHECK LOGS");
+            } 
             
-            } else {
-                dbgtext_writeln!(&mut self.debug_text, "COMPILED SHADERS IN {:.2}s", self.context.recompiler.last_time_taken);
-            }
+            dbgtext_writeln!(&mut self.debug_text, "COMPILED SHADERS IN {:.2}s", stats.time_taken);
+            dbgtext_writeln!(&mut self.debug_text, "COMPILATION STATS: [E: {}, S: {}, C: {}]", stats.num_shaders_errors, stats.num_shaders_skipped, stats.num_shaders_compiled);
         }
 
         let cpu_command_buffer_record_duration_ms = self.last_frame_cpu_cmd_record_duration.as_micros() as f32 / 1000.0f32;

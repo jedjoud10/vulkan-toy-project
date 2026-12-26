@@ -244,7 +244,7 @@ impl InnerGraphicsContext {
 
         let settings = context_settings.pipeline_settings;
         let mut recompiler = pipeline::spool_up_dedicated_compilation_thread(settings, recompilation_context);
-        recompiler.request();
+        recompiler.request(true);
 
         let samplers = samplers::Samplers::create_samplers(&device);
         log::info!("created samplers");        
