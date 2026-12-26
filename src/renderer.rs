@@ -22,6 +22,7 @@ use crate::per_frame_data;
 use crate::terrain;
 use winit::event::MouseButton;
 use std::any::TypeId;
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
@@ -478,6 +479,12 @@ impl InternalApp {
             .level_count(1)
             .layer_count(1);
 
+                        
+        let depth_subresource_range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::DEPTH)
+            .level_count(1)
+            .layer_count(1);
+
         if self.context.recompiler.recompiling {
             dbgtext_writeln!(&mut self.debug_text, "SHADERS RECOMPILING ...");
         } else {
@@ -775,24 +782,43 @@ impl InternalApp {
         self.terrain.stuff(self.movement.position);
         self.terrain.frame(ctx, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
 
+        let mut task_graph = crate::task_graph::TaskGraph::default();
+
+        let virtual_ambient_skybox_resource = crate::task_graph::VirtualImage("ambient-skybox");
+        let virtual_skybox_resource = crate::task_graph::VirtualImage("skybox");
+        let virtual_clouds_resource = crate::task_graph::VirtualImage("clouds");
+
+        let virtual_rendered_image = crate::task_graph::VirtualImage("rendered");
+        let virtual_rendered_bloom = crate::task_graph::VirtualImage("bloom");
+        let virtual_depth_image = crate::task_graph::VirtualImage("depth");
+
+        let virtual_swapchain = crate::task_graph::VirtualImage("swapchain");
+
+        task_graph.add(crate::task_graph::ComputeTaskBuilder::new()
+            .write(virtual_skybox_resource)
+            .write(virtual_clouds_resource)
+            .set_function(|ctx, fif, virtualized| unsafe {
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_SKY][WRITE_CLOUDS_ENTRY_POINT],
+                );
+            
+                ctx.device.cmd_dispatch(fif.cmd, skybox::CLOUDS_RESOLUTION.div_ceil(8), skybox::CLOUDS_RESOLUTION.div_ceil(8), 1);
+            
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_SKY][WRITE_SKYBOX_ENTRY_POINT]
+                );
+            
+                ctx.device.cmd_dispatch(fif.cmd, skybox::SKYBOX_RESOLUTION.div_ceil(8), skybox::SKYBOX_RESOLUTION.div_ceil(8), 6);
+
+            })
+            .dispatch()
+        );
+
         // self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::ENTIRE_FRAME_QUERY_START);
-        
-        
-        device.cmd_bind_pipeline(
-            cmd,
-            vk::PipelineBindPoint::COMPUTE,
-            self.context.compute_pipelines[COMPUTE_SKY][WRITE_CLOUDS_ENTRY_POINT],
-        );
-
-        device.cmd_dispatch(cmd, skybox::CLOUDS_RESOLUTION.div_ceil(8), skybox::CLOUDS_RESOLUTION.div_ceil(8), 1);
-
-        device.cmd_bind_pipeline(
-            cmd,
-            vk::PipelineBindPoint::COMPUTE,
-            self.context.compute_pipelines[COMPUTE_SKY][WRITE_SKYBOX_ENTRY_POINT]
-        );
-
-        device.cmd_dispatch(cmd, skybox::SKYBOX_RESOLUTION.div_ceil(8), skybox::SKYBOX_RESOLUTION.div_ceil(8), 6);
         
         // self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::SKYBOX_PASS_TO_SDF_PASS_QUERY);
         /*
@@ -813,6 +839,7 @@ impl InternalApp {
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
             .layer_count(1);
+        /*
         let skybox_image_barrier = vk::ImageMemoryBarrier2::default()
             .old_layout(vk::ImageLayout::GENERAL)
             .new_layout(vk::ImageLayout::GENERAL)
@@ -838,17 +865,25 @@ impl InternalApp {
         let image_memory_barriers = [skybox_image_barrier, clouds_image_barrier];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
         device.cmd_pipeline_barrier2(cmd, &dep);
+        */
 
-        device.cmd_bind_pipeline(
-            cmd,
-            vk::PipelineBindPoint::COMPUTE,
-            self.context.compute_pipelines[COMPUTE_SKY][BLUR_AMBIENT_SKYBOX_ENTRY_POINT]
+        task_graph.add(crate::task_graph::ComputeTaskBuilder::new()
+            .read(virtual_skybox_resource)
+            .write(virtual_ambient_skybox_resource)
+            .set_function(|ctx, fif, virtualized| unsafe {
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_SKY][BLUR_AMBIENT_SKYBOX_ENTRY_POINT]
+                );
+
+                ctx.device.cmd_dispatch(fif.cmd, skybox::AMBIENT_SKYBOX_RESOLUTION, skybox::AMBIENT_SKYBOX_RESOLUTION, 6);
+            })
+            .dispatch()
         );
 
-        device.cmd_dispatch(cmd, skybox::AMBIENT_SKYBOX_RESOLUTION, skybox::AMBIENT_SKYBOX_RESOLUTION, 6);
-        
 
-        device.cmd_dispatch(cmd, skybox::AMBIENT_SKYBOX_RESOLUTION.div_ceil(8), skybox::AMBIENT_SKYBOX_RESOLUTION.div_ceil(8), 6);
+        // device.cmd_dispatch(cmd, skybox::AMBIENT_SKYBOX_RESOLUTION.div_ceil(8), skybox::AMBIENT_SKYBOX_RESOLUTION.div_ceil(8), 6);
 
         let left = self.input.get_button(Button::Mouse(MouseButton::Left)).pressed();
         if left {
@@ -919,6 +954,7 @@ impl InternalApp {
 
         // self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::SDF_PASS_TO_VXGI_PASS_QUERY);
 
+        /*
         let skybox_subresource_range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
@@ -963,6 +999,7 @@ impl InternalApp {
         let image_memory_barriers = [skybox_image_barrier, clouds_image_barrier, ambient_clouds_image_barrier];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
         self.context.device.cmd_pipeline_barrier2(cmd, &dep);
+        */
 
         /*
         self.context.device.cmd_bind_pipeline(
@@ -1054,7 +1091,11 @@ impl InternalApp {
         
         // self.context.device.cmd_dispatch(cmd, (size.x/4).div_ceil(8), (size.x/4).div_ceil(8), 1);
 
-        
+
+
+
+
+        /*
         let skybox_subresource_range = vk::ImageSubresourceRange::default()
             .aspect_mask(vk::ImageAspectFlags::COLOR)
             .level_count(1)
@@ -1135,151 +1176,175 @@ impl InternalApp {
         let image_memory_barriers = [skybox_image_barrier, clouds_image_barrier, rendered_image_barrier, pre_pass_image_barrier, ambient_clouds_image_barrier, depth_image_barrier];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
         self.context.device.cmd_pipeline_barrier2(cmd, &dep);
-
-
-
-        
-        // self.context.device.cmd_bind_pipeline(
-        //     cmd,
-        //     vk::PipelineBindPoint::COMPUTE,
-        //     self.compute_pipelines[COMPUTE_FULLSCREEN]["main"],
-        // );
-
-        let viewport = vk::Viewport::default().height(size.y as f32).width(size.x as f32).x(0f32).y(0f32).min_depth(0f32).max_depth(1f32);
-        let render_area = vk::Rect2D::default().extent(vk::Extent2D::default().width(size.x).height(size.y));
-
-        let color_attachment = vk::RenderingAttachmentInfo::default()
-            .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0f32; 4] } })
-            .load_op(vk::AttachmentLoadOp::DONT_CARE)
-            .store_op(vk::AttachmentStoreOp::STORE)
-            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .image_view(self.render_targets.rendered_image_view);
-        let depth_attachment = vk::RenderingAttachmentInfo::default()
-            .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1f32, stencil: 0 } })
-            .load_op(vk::AttachmentLoadOp::CLEAR)
-            .store_op(vk::AttachmentStoreOp::DONT_CARE)
-            .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-            .image_view(self.render_targets.rendered_depth_image_image_view);
-        let color_attachments = [color_attachment];
-        let rendering_info = vk::RenderingInfo::default()
-            .color_attachments(&color_attachments)
-            .depth_attachment(&depth_attachment)
-            .layer_count(1)
-            .render_area(render_area)
-            .view_mask(0);
-
-        self.context.device.cmd_set_viewport(cmd, 0, &[viewport]);
-        self.context.device.cmd_set_scissor(cmd, 0, &[render_area]);
-        
-        self.context.device.cmd_begin_rendering(cmd, &rendering_info);
-
-        // render background skybox and clouds
-        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_SKY]);
-        self.context.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, vk::PolygonMode::FILL);
-        self.context.device.cmd_draw(cmd, 6, 1, 0, 0);
-
-        
-        let polygon_mode = match self.debug_type {
-            1 => vk::PolygonMode::LINE,
-            2 => vk::PolygonMode::POINT,
-            _ => vk::PolygonMode::FILL,
-        };
-
-        /*
-        // render objs using mesh shaders (passthrough) 
-        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_PASSTHROUGH_SPV]);
-        self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
-        let triangle_count = self.index_count / 3;
-        self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlagBits::ALL, 0, bytemuck::bytes_of(&triangle_count));
-        self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  triangle_count.div_ceil(32), 1, 1);
         */
 
-        // render objs (tesselated)
-        /*
-        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_TESSELALTION_SPV]);
-        self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
-        let triangle_count = self.index_count / 3;
-        self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  triangle_count, 1, 1);
-        */
+        let debug_type = self.debug_type;
 
-        // render other objs
-        /*
-        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_GENERATED_1_SPV]);
-        self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
-        for x in -1..1i32 {
-            for y in -0..1i32 {
-                for z in -1..1i32 {
-                    #[derive(Clone, Copy, Pod, Zeroable)]
-                    #[repr(C)]
-                    struct PushConstantsStuff {
-                        chunk_offset: vek::Vec3::<i32>,
-                        lod: u32,
+        let graphics_task = crate::task_graph::GraphicsTaskBuilder::new()
+            .shader_read(virtual_ambient_skybox_resource)
+            .shader_read(virtual_clouds_resource)
+            .shader_read(virtual_skybox_resource)
+            .attachment_write(virtual_rendered_image, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+            .attachment_write(virtual_depth_image, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+            .set_function(move |ctx, fif, virtualized| unsafe {
+                // self.context.device.cmd_bind_pipeline(
+                //     cmd,
+                //     vk::PipelineBindPoint::COMPUTE,
+                //     self.compute_pipelines[COMPUTE_FULLSCREEN]["main"],
+                // );
+
+                let viewport = vk::Viewport::default().height(size.y as f32).width(size.x as f32).x(0f32).y(0f32).min_depth(0f32).max_depth(1f32);
+                let render_area = vk::Rect2D::default().extent(vk::Extent2D::default().width(size.x).height(size.y));
+
+                let (_, rendered_image_view) = virtualized.get_image(virtual_rendered_image);
+                let (_, rendered_depth_image_image_view) = virtualized.get_image(virtual_depth_image);
+                
+                let color_attachment = vk::RenderingAttachmentInfo::default()
+                    .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0f32; 4] } })
+                    .load_op(vk::AttachmentLoadOp::DONT_CARE)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .image_view(rendered_image_view);
+                let depth_attachment = vk::RenderingAttachmentInfo::default()
+                    .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1f32, stencil: 0 } })
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                    .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+                    .image_view(rendered_depth_image_image_view);
+                let color_attachments = [color_attachment];
+                let rendering_info = vk::RenderingInfo::default()
+                    .color_attachments(&color_attachments)
+                    .depth_attachment(&depth_attachment)
+                    .layer_count(1)
+                    .render_area(render_area)
+                    .view_mask(0);
+
+                ctx.device.cmd_set_viewport(cmd, 0, &[viewport]);
+                ctx.device.cmd_set_scissor(cmd, 0, &[render_area]);
+
+                ctx.device.cmd_begin_rendering(cmd, &rendering_info);
+
+                // render background skybox and clouds
+                ctx.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *ctx.graphics_pipelines[RASTERIZED_SKY]);
+                ctx.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, vk::PolygonMode::FILL);
+                ctx.device.cmd_draw(cmd, 6, 1, 0, 0);
+
+
+                let polygon_mode = match debug_type {
+                    1 => vk::PolygonMode::LINE,
+                    2 => vk::PolygonMode::POINT,
+                    _ => vk::PolygonMode::FILL,
+                };
+
+                /*
+                // render objs using mesh shaders (passthrough) 
+                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_PASSTHROUGH_SPV]);
+                self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
+                let triangle_count = self.index_count / 3;
+                self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlagBits::ALL, 0, bytemuck::bytes_of(&triangle_count));
+                self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  triangle_count.div_ceil(32), 1, 1);
+                */
+
+                // render objs (tesselated)
+                /*
+                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_TESSELALTION_SPV]);
+                self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
+                let triangle_count = self.index_count / 3;
+                self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  triangle_count, 1, 1);
+                */
+
+                // render other objs
+                /*
+                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_GENERATED_1_SPV]);
+                self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
+                for x in -1..1i32 {
+                    for y in -0..1i32 {
+                        for z in -1..1i32 {
+                            #[derive(Clone, Copy, Pod, Zeroable)]
+                            #[repr(C)]
+                            struct PushConstantsStuff {
+                                chunk_offset: vek::Vec3::<i32>,
+                                lod: u32,
+                            }
+
+                            let chunk_offset = vek::Vec3::<i32>::new(x, y, z);
+                            /*
+                            int3 group_offset = (int3)gid + chunk_offset_cs * 8;
+                            float3 chunk_offset_ws = (float3)CHUNK_SIZE * group_offset; 
+                            float3 chunk_center = (float3)CHUNK_SIZE * group_offset + (float3)CHUNK_SIZE * 0.5; 
+                            let lod = floor(clamp(distance(chunk_center, uniforms.position.xyz) / 100, 0, 2));
+                            */
+                            let lod = 0;
+                            let pc = PushConstantsStuff {
+                                chunk_offset,
+                                lod,
+                            };
+                            self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlagBits::ALL, 0, bytemuck::bytes_of(&pc));
+                            self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  8, 8, 8);
+                        }
                     }
-                    
-                    let chunk_offset = vek::Vec3::<i32>::new(x, y, z);
-                    /*
-                    int3 group_offset = (int3)gid + chunk_offset_cs * 8;
-                    float3 chunk_offset_ws = (float3)CHUNK_SIZE * group_offset; 
-                    float3 chunk_center = (float3)CHUNK_SIZE * group_offset + (float3)CHUNK_SIZE * 0.5; 
-                    let lod = floor(clamp(distance(chunk_center, uniforms.position.xyz) / 100, 0, 2));
-                    */
-                    let lod = 0;
-                    let pc = PushConstantsStuff {
-                        chunk_offset,
-                        lod,
-                    };
-                    self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlagBits::ALL, 0, bytemuck::bytes_of(&pc));
-                    self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  8, 8, 8);
                 }
-            }
-        }
-        */
+                */
 
-        // render grass
-        /*
-        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_GENERATED_GRASS_SPV]);
-        self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
-        self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  16, 16, 1);
-        */
+                // render grass
+                /*
+                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_GENERATED_GRASS_SPV]);
+                self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, if self.wireframe { vk::PolygonMode::LINE } else { vk::PolygonMode::FILL });
+                self.mesh_shader_device.cmd_draw_mesh_tasks(cmd,  16, 16, 1);
+                */
 
-        for model in self.models.iter_mut() {
-            model.compute_matrices();
-        }
+                /*
+                for model in self.models.iter_mut() {
+                    model.compute_matrices();
+                }
+                */
 
+            
+                ctx.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
+
+                /*
+                // render models
+                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED]);
+                for model in self.models.iter() {
+                    model.render(cmd, &self.context.device, self.context.main_pipeline_layout);
+                }
+            
+                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_INSTANCED]);
+                let model = self.models.last().unwrap();
+            
+                let mut instances: Vec<vek::Vec3<f32>> = vec![];
+
+                for x in 0..64 {
+                    for y in 0..64 {
+                        instances.push(vek::Vec3::new(x as f32 * -2f32, 15f32, -y as f32 * 2f32));
+                    }
+                } 
+                model.render_instanced(cmd, &self.context.device, self.context.main_pipeline_layout, &instances, scratch_buffer);
+                */
+            
+
+                // render chunks
+                // self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_CHUNKS]);
+                // self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
+                
+                /*
+                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_CHUNKS]);
+                self.terrain.render_all_chunks(ctx, cmd, scratch_buffer, &self.materials);
+                */
+
+                ctx.device.cmd_end_rendering(cmd);
+            });
+        task_graph.add(graphics_task.dispatch());
         
-        self.context.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
 
-        // render models
-        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED]);
-        for model in self.models.iter() {
-            model.render(cmd, &self.context.device, self.context.main_pipeline_layout);
-        }
-        
-        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_INSTANCED]);
-        let model = self.models.last().unwrap();
-        
-        let mut instances: Vec<vek::Vec3<f32>> = vec![];
 
-        for x in 0..64 {
-            for y in 0..64 {
-                instances.push(vek::Vec3::new(x as f32 * -2f32, 15f32, -y as f32 * 2f32));
-            }
-        } 
-        model.render_instanced(cmd, &self.context.device, self.context.main_pipeline_layout, &instances, scratch_buffer);
-        
 
-        // render chunks
-        // self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_CHUNKS]);
-        self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_CHUNKS]);
-        // self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
-        self.terrain.render_all_chunks(ctx, cmd, scratch_buffer, &self.materials);
-    
-        self.context.device.cmd_end_rendering(cmd);
         // self.context.device.cmd_end_query(cmd, pipeline_statistics_query_pool, 0);
 
         // self.context.device.cmd_dispatch(cmd, size.x.div_ceil(8), size.y.div_ceil(8), 1);
 
         
+        /*
         // transition rendered image from color attachment to sampled shader read (for bloom passes)
         let rendered_image_barrier = vk::ImageMemoryBarrier2::default()
             .old_layout(vk::ImageLayout::GENERAL)
@@ -1311,134 +1376,186 @@ impl InternalApp {
         let image_memory_barriers = [full_passes_bloom];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
         self.context.device.cmd_pipeline_barrier2(cmd, &dep);
-
+        */
         
-        #[derive(Debug, Clone, Copy, Pod, Zeroable)]
-        #[repr(C)]
-        struct BloomPushConstantData {
-            previous_bloom_size: vek::Vec2<f32>,
-            src_sampled_img_idx: u32,
-            dst_storage_img_idx: u32,
-        }
+        let bloom_image_mip_count = self.render_targets.bloom_mip_image_views.len() as u32;
+        let bloom_pass = crate::task_graph::ComputeTaskBuilder::new()
+            .read(virtual_rendered_image)
+            .write(virtual_rendered_bloom)
+            .set_function(move |ctx, fif, virtualized| unsafe {
 
-        
-        // self.context.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::MAIN_FRAME_TO_POST_PROCESS_QUERY);
+                let (bloom_image, _) = virtualized.get_image(virtual_rendered_bloom);
+                
 
-        // execute bloom downsample passes
-        self.context.device.cmd_bind_pipeline(
-            cmd,
-            vk::PipelineBindPoint::COMPUTE,
-            self.context.compute_pipelines[COMPUTE_POST_PROCESS][BLOOM_DOWNSAMPLE_ENTRY_POINT],
-        );
+                #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+                #[repr(C)]
+                struct BloomPushConstantData {
+                    previous_bloom_size: vek::Vec2<f32>,
+                    src_sampled_img_idx: u32,
+                    dst_storage_img_idx: u32,
+                }
+            
 
-        // there is no need to go down to the largest mip since we will be sampling from a smaller mip anyways
-        let minimum_upsampling_mip = 2; 
+                // self.context.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::MAIN_FRAME_TO_POST_PROCESS_QUERY);
+            
+                // execute bloom downsample passes
+                ctx.device.cmd_bind_pipeline(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_POST_PROCESS][BLOOM_DOWNSAMPLE_ENTRY_POINT],
+                );
+            
+                // there is no need to go down to the largest mip since we will be sampling from a smaller mip anyways
+                let minimum_upsampling_mip = 2; 
 
-        for mip in 0..(self.render_targets.bloom_mip_image_views.len() as u32-1) {
-            // no need to pipeline barrier for the first pass, as we just waited for the render texture image to finish right before this
-            if mip > 0 {
-                // wait on previous mip level to be done
-                let previous_mip_level_subresource_range = vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .base_array_layer(0)
-                    .layer_count(1)
-                    .base_mip_level(mip)
-                    .level_count(1);
-                let previous_mip_image_memory_barrier = vk::ImageMemoryBarrier2::default()
+                for mip in 0..(bloom_image_mip_count-1) {
+                    // no need to pipeline barrier for the first pass, as we just waited for the render texture image to finish right before this
+                    if mip > 0 {
+                        // wait on previous mip level to be done
+                        let previous_mip_level_subresource_range = vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .base_array_layer(0)
+                            .layer_count(1)
+                            .base_mip_level(mip)
+                            .level_count(1);
+                        let previous_mip_image_memory_barrier = vk::ImageMemoryBarrier2::default()
+                            .old_layout(vk::ImageLayout::GENERAL)
+                            .new_layout(vk::ImageLayout::GENERAL)
+                            .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
+                            .dst_access_mask(vk::AccessFlags2::SHADER_READ)
+                            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                            .src_queue_family_index(queue_family_index)
+                            .dst_queue_family_index(queue_family_index)
+                            .image(bloom_image)
+                            .subresource_range(previous_mip_level_subresource_range);
+                        let barriers = [previous_mip_image_memory_barrier];
+                        let dep = vk::DependencyInfo::default().image_memory_barriers(&barriers);
+                        ctx.device.cmd_pipeline_barrier2(cmd, &dep);
+                    }
+
+
+                    let previous_mip_size = size / (1 << (mip)); // larger mip
+                    let next_mip_size = size / (1 << (mip+1)); // smaller mip
+                
+                    let downsample_dispatch_push_constants = BloomPushConstantData {
+                        previous_bloom_size: previous_mip_size.as_::<f32>(),
+                        src_sampled_img_idx: if mip == 0 { rendered_image_sampler_index } else { mip + bloom_sampled_images_specific_mip_image_views_start_index },
+                        dst_storage_img_idx: mip + bloom_storage_images_start_index + 1,
+                    };
+                
+                    //log::info!("{:?}", downsample_dispatch_push_constants);
+                
+                    ctx.device.cmd_push_constants(cmd, ctx.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&downsample_dispatch_push_constants));
+                    ctx.device.cmd_dispatch(cmd, next_mip_size.x.div_ceil(8), next_mip_size.y.div_ceil(8), 1);
+                }
+            
+                let full_passes_bloom = vk::ImageMemoryBarrier2::default()
                     .old_layout(vk::ImageLayout::GENERAL)
                     .new_layout(vk::ImageLayout::GENERAL)
-                    .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
-                    .dst_access_mask(vk::AccessFlags2::SHADER_READ)
+                    .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ)
+                    .dst_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ)
                     .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
                     .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
                     .src_queue_family_index(queue_family_index)
                     .dst_queue_family_index(queue_family_index)
-                    .image(self.render_targets.bloom_image)
-                    .subresource_range(previous_mip_level_subresource_range);
-                let barriers = [previous_mip_image_memory_barrier];
-                let dep = vk::DependencyInfo::default().image_memory_barriers(&barriers);
-                self.context.device.cmd_pipeline_barrier2(cmd, &dep);
-            }
+                    .image(bloom_image)
+                    .subresource_range(vk::ImageSubresourceRange::default().level_count(vk::REMAINING_MIP_LEVELS).layer_count(1).aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).base_array_layer(0));
+                let image_memory_barriers = [full_passes_bloom];
+                let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
+                ctx.device.cmd_pipeline_barrier2(cmd, &dep);
             
+                // execute bloom upsample passes
+                ctx.device.cmd_bind_pipeline(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_POST_PROCESS][BLOOM_UPSAMPLE_ENTRY_POINT],
+                );
             
-            let previous_mip_size = size / (1 << (mip)); // larger mip
-            let next_mip_size = size / (1 << (mip+1)); // smaller mip
+                for mip in (minimum_upsampling_mip..(bloom_image_mip_count - 1)).rev() {
+                    // no need to pipeline barrier for the very first pass (we did a full pipeline barrier for the entire bloom image right before this)
+                    if mip != bloom_image_mip_count - 2 {
+                        // wait on previous mip level to be done
+                        let previous_mip_level_subresource_range = vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .base_array_layer(0)
+                            .layer_count(1)
+                            .base_mip_level(mip+1)
+                            .level_count(1);
+                        let previous_mip_image_memory_barrier = vk::ImageMemoryBarrier2::default()
+                            .old_layout(vk::ImageLayout::GENERAL)
+                            .new_layout(vk::ImageLayout::GENERAL)
+                            .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
+                            .dst_access_mask(vk::AccessFlags2::SHADER_READ)
+                            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+                            .src_queue_family_index(queue_family_index)
+                            .dst_queue_family_index(queue_family_index)
+                            .image(bloom_image)
+                            .subresource_range(previous_mip_level_subresource_range);
+                        let barriers = [previous_mip_image_memory_barrier];
+                        let dep = vk::DependencyInfo::default().image_memory_barriers(&barriers);
+                        ctx.device.cmd_pipeline_barrier2(cmd, &dep);
+                    }
 
-            let downsample_dispatch_push_constants = BloomPushConstantData {
-                previous_bloom_size: previous_mip_size.as_::<f32>(),
-                src_sampled_img_idx: if mip == 0 { rendered_image_sampler_index } else { mip + bloom_sampled_images_specific_mip_image_views_start_index },
-                dst_storage_img_idx: mip + bloom_storage_images_start_index + 1,
-            };
 
-            //log::info!("{:?}", downsample_dispatch_push_constants);
+                    let previous_mip_size = size / (1 << (mip+1)); // smaller mip
+                    let next_mip_size = size / (1 << (mip)); // larger mip
+                
+                    let upsample_dispatch_push_constants = BloomPushConstantData {
+                        previous_bloom_size: previous_mip_size.as_::<f32>(),
+                        src_sampled_img_idx: mip + bloom_sampled_images_specific_mip_image_views_start_index + 1,
+                        dst_storage_img_idx: mip + bloom_storage_images_start_index,
+                    };
+                
+                    //log::info!("{:?}", upsample_dispatch_push_constants);
+                
+                    ctx.device.cmd_push_constants(cmd, ctx.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&upsample_dispatch_push_constants));
+                    ctx.device.cmd_dispatch(cmd, next_mip_size.x.div_ceil(8), next_mip_size.y.div_ceil(8), 1);
+                }
 
-            self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&downsample_dispatch_push_constants));
-            self.context.device.cmd_dispatch(cmd, next_mip_size.x.div_ceil(8), next_mip_size.y.div_ceil(8), 1);
-        }
 
-        let full_passes_bloom = vk::ImageMemoryBarrier2::default()
-            .old_layout(vk::ImageLayout::GENERAL)
-            .new_layout(vk::ImageLayout::GENERAL)
-            .src_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ)
-            .dst_access_mask(vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::SHADER_READ)
-            .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-            .src_queue_family_index(queue_family_index)
-            .dst_queue_family_index(queue_family_index)
-            .image(self.render_targets.bloom_image)
-            .subresource_range(vk::ImageSubresourceRange::default().level_count(vk::REMAINING_MIP_LEVELS).layer_count(1).aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).base_array_layer(0));
-        let image_memory_barriers = [full_passes_bloom];
-        let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
-        self.context.device.cmd_pipeline_barrier2(cmd, &dep);
+            }).dispatch();
+        task_graph.add(bloom_pass);
 
-        // execute bloom upsample passes
-        self.context.device.cmd_bind_pipeline(
-            cmd,
-            vk::PipelineBindPoint::COMPUTE,
-            self.context.compute_pipelines[COMPUTE_POST_PROCESS][BLOOM_UPSAMPLE_ENTRY_POINT],
-        );
+        let post_process_pass = crate::task_graph::ComputeTaskBuilder::new()
+            .read(virtual_rendered_bloom)
+            .write(virtual_swapchain)
+            .set_function(move |ctx, fif, virtualized| unsafe {
+                let cmd = fif.cmd;
 
-        for mip in (minimum_upsampling_mip..(self.render_targets.bloom_mip_image_views.len() as u32 - 1)).rev() {
-            // no need to pipeline barrier for the very first pass (we did a full pipeline barrier for the entire bloom image right before this)
-            if mip != self.render_targets.bloom_mip_image_views.len() as u32 - 2 {
-                // wait on previous mip level to be done
-                let previous_mip_level_subresource_range = vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .base_array_layer(0)
-                    .layer_count(1)
-                    .base_mip_level(mip+1)
-                    .level_count(1);
-                let previous_mip_image_memory_barrier = vk::ImageMemoryBarrier2::default()
-                    .old_layout(vk::ImageLayout::GENERAL)
-                    .new_layout(vk::ImageLayout::GENERAL)
-                    .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
-                    .dst_access_mask(vk::AccessFlags2::SHADER_READ)
-                    .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                    .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-                    .src_queue_family_index(queue_family_index)
-                    .dst_queue_family_index(queue_family_index)
-                    .image(self.render_targets.bloom_image)
-                    .subresource_range(previous_mip_level_subresource_range);
-                let barriers = [previous_mip_image_memory_barrier];
-                let dep = vk::DependencyInfo::default().image_memory_barriers(&barriers);
-                self.context.device.cmd_pipeline_barrier2(cmd, &dep);
-            }
+                ctx.device.cmd_bind_pipeline(
+                    cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_POST_PROCESS][WRITE_SWAPCHAIN_IMAGE_ENTRY_POINT],
+                );
             
+                // have to re-push the constants since the bloom passes have their own constants
+                ctx.device.cmd_push_constants(
+                    cmd,
+                    ctx.main_pipeline_layout,
+                    vk::ShaderStageFlags::ALL,
+                    0,
+                    bytes_of(&push_constants)
+                );
             
-            let previous_mip_size = size / (1 << (mip+1)); // smaller mip
-            let next_mip_size = size / (1 << (mip)); // larger mip
+                // have to re-push the constants since the bloom passes have their own constants
+                ctx.device.cmd_push_constants(
+                    cmd,
+                    ctx.main_pipeline_layout,
+                    vk::ShaderStageFlags::ALL,
+                    0,
+                    bytes_of(&push_constants)
+                );
+            
+                ctx.device.cmd_dispatch(cmd, window_size_no_downscale.x.div_ceil(8), window_size_no_downscale.y.div_ceil(8), 1);
+            }).dispatch();
+        task_graph.add(post_process_pass);
 
-            let upsample_dispatch_push_constants = BloomPushConstantData {
-                previous_bloom_size: previous_mip_size.as_::<f32>(),
-                src_sampled_img_idx: mip + bloom_sampled_images_specific_mip_image_views_start_index + 1,
-                dst_storage_img_idx: mip + bloom_storage_images_start_index,
-            };
+        let present_pass = crate::task_graph::PresentTaskBuilder::present(virtual_swapchain);
+        task_graph.add(present_pass.dispatch());
+        /*
 
-            //log::info!("{:?}", upsample_dispatch_push_constants);
-
-            self.context.device.cmd_push_constants(cmd, self.context.main_pipeline_layout, vk::ShaderStageFlags::ALL, 0, bytemuck::bytes_of(&upsample_dispatch_push_constants));
-            self.context.device.cmd_dispatch(cmd, next_mip_size.x.div_ceil(8), next_mip_size.y.div_ceil(8), 1);
-        }
 
         let entire_bloom_image = vk::ImageMemoryBarrier2::default()
             .old_layout(vk::ImageLayout::GENERAL)
@@ -1507,6 +1624,52 @@ impl InternalApp {
         let image_memory_barriers = [blit_dst_to_present_layout_transition];
         let dep = vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
         self.context.device.cmd_pipeline_barrier2(cmd, &dep);
+        */        
+
+        
+        // task_graph.add(present_pass);
+        
+        drop(chunk_generation);
+        drop(scratch_buffer);
+        
+        
+        let compiled = task_graph.compile();
+
+        // compiled.debug();
+
+        let virtual_buffers = HashMap::new();
+        let mut virtual_images = HashMap::<crate::task_graph::VirtualImage, crate::task_graph::PhysicalImage>::new();
+        virtual_images.insert(virtual_clouds_resource, crate::task_graph::PhysicalImage { image: self.skybox.clouds_image, subresource_range: clouds_subresource_range, image_view: self.skybox.clouds_image_view });
+        virtual_images.insert(virtual_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.skybox_image, subresource_range: skybox_subresource_range, image_view: self.skybox.skybox_image_view });
+        virtual_images.insert(virtual_ambient_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.ambient_skybox_image, subresource_range: skybox_subresource_range, image_view: self.skybox.ambient_skybox_image_view });
+        
+        virtual_images.insert(virtual_rendered_image, crate::task_graph::PhysicalImage { image: self.render_targets.rendered_image, subresource_range: subresource_range, image_view: self.render_targets.rendered_image_view });
+        virtual_images.insert(virtual_depth_image, crate::task_graph::PhysicalImage { image: self.render_targets.rendered_depth_image, subresource_range: depth_subresource_range, image_view: self.render_targets.rendered_depth_image_image_view });
+        
+        let bloom_entire_subresource_range = vk::ImageSubresourceRange::default().level_count(vk::REMAINING_MIP_LEVELS).layer_count(1).aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).base_array_layer(0);
+        virtual_images.insert(virtual_rendered_bloom, crate::task_graph::PhysicalImage { image: self.render_targets.bloom_image, subresource_range: bloom_entire_subresource_range, image_view: self.render_targets.entire_bloom_image_view });
+        
+        virtual_images.insert(virtual_swapchain, crate::task_graph::PhysicalImage { image: swapchain_image, subresource_range: subresource_range, image_view: swapchain_image_view });
+        
+
+        compiled.execute(virtual_buffers, virtual_images, &self.context, &mut per_frame_data);
+
+        
+        let PerFrameData {
+            main_descriptor_set,
+            end_fence,
+            cmd,
+            query_pool,
+            pipeline_statistics_query_pool,
+            scratch_buffer,
+            present_complete_semaphore,
+            other_data,
+        } = &mut per_frame_data;
+
+        let main_descriptor_set = *main_descriptor_set;
+        let cmd = *cmd;
+        let end_fence = *end_fence;
+        let present_complete_semaphore = *present_complete_semaphore; 
 
         
         // self.context.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::ENTIRE_FRAME_QUERY_FINISH);

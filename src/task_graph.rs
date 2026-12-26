@@ -1,30 +1,43 @@
+use core::panic;
 use std::collections::{HashMap, HashSet, VecDeque};
 use lye::vk;
 use petgraph::{Graph, graph::NodeIndex, visit::EdgeRef};
 
 pub struct VirtualizedResources {   
-    buffers: HashMap<VirtualBuffer, vk::Buffer>
+    buffers: HashMap<VirtualBuffer, vk::Buffer>,
+    images: HashMap<VirtualImage, PhysicalImage>,
 }
 
 impl VirtualizedResources {
     pub fn get_buffer(&self, buffer: VirtualBuffer) -> vk::Buffer {
         self.buffers[&buffer]
     }
+    
+    pub(crate) fn get_image(&self, image: VirtualImage) -> (vk::Image, vk::ImageView) {
+        let PhysicalImage { image, image_view, .. } = self.images[&image];
+
+        (image, image_view)
+    }
 }
 
 pub type TaskCallback = Box<dyn FnOnce(&crate::context::GraphicsContext, &crate::per_frame_data::PerFrameData, &VirtualizedResources)>;
 
+#[derive(Default)]
 pub enum TaskType {
+    #[default]
     Root,
     Compute,
     Transfer,
     Graphics,
+    Present,
 }
 
+#[derive(Default)]
 pub struct Task {
     _type: TaskType,
     reads: Vec<VirtualResource>,
     writes: Vec<VirtualResource>,
+    attachment_writes: Vec<(VirtualResource, vk::ImageLayout)>,
     callback: Option<TaskCallback>,
 }
 
@@ -72,8 +85,6 @@ struct TaskToTaskEdge {
     pub to: Access,
 }
 
-pub type ComputeTaskFunction = Box<dyn FnOnce()>;
-
 pub struct ComputeTaskBuilder(Task);
 impl ComputeTaskBuilder {
     pub fn new() -> Self {
@@ -81,6 +92,7 @@ impl ComputeTaskBuilder {
             _type: TaskType::Compute,
             reads: Default::default(),
             writes: Default::default(),
+            attachment_writes: vec![],
             callback: None
         })
     }
@@ -92,7 +104,8 @@ impl ComputeTaskBuilder {
         self.0.writes.push(r.into());
         self
     }
-    pub fn set_function(mut self, task: ComputeTaskFunction) -> Self {
+    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &crate::per_frame_data::PerFrameData, &VirtualizedResources) + 'static) -> Self {
+        self.0.callback = Some(Box::new(task));
         self
     }
     pub fn dispatch(self) -> Task {
@@ -101,6 +114,60 @@ impl ComputeTaskBuilder {
 }
 
 
+pub struct PresentTaskBuilder(Task);
+impl PresentTaskBuilder {
+    pub fn present(swapchain: VirtualImage) -> Self {
+        Self(Task {
+            _type: TaskType::Compute,
+            reads: Default::default(),
+            writes: vec![swapchain.into()],
+            attachment_writes: vec![(swapchain.into(), vk::ImageLayout::PRESENT_SRC_KHR)],
+            callback: None
+        })
+    }
+    pub fn dispatch(self) -> Task {
+        self.0
+    }
+}
+
+
+pub struct GraphicsTaskBuilder(Task);
+impl GraphicsTaskBuilder {
+    pub fn new() -> Self {
+        Self(Task {
+            _type: TaskType::Graphics,
+            reads: Default::default(),
+            writes: Default::default(),
+            attachment_writes: vec![],
+            callback: None
+        })
+    }
+    pub fn shader_read(mut self, r: impl Into<VirtualResource>) -> Self {
+        self.0.reads.push(r.into());
+        self
+    }
+    pub fn shader_write(mut self, r: impl Into<VirtualResource>) -> Self {
+        self.0.writes.push(r.into());
+        self
+    }
+    pub fn attachment_read(mut self, r: VirtualImage) -> Self {
+        self.0.reads.push(r.into());
+        self
+    }
+    pub fn attachment_write(mut self, r: VirtualImage, target: vk::ImageLayout) -> Self {
+        self.0.writes.push(r.into());
+        self.0.attachment_writes.push((r.into(), target));
+        self
+    }
+    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &crate::per_frame_data::PerFrameData, &VirtualizedResources) + 'static) -> Self {
+        self.0.callback = Some(Box::new(task));
+        self
+    }
+    pub fn dispatch(self) -> Task {
+        self.0
+    }
+}
+
 pub struct TransferTaskBuilder(Task);
 impl TransferTaskBuilder {
     pub(crate) fn clear_buffer(buffer: VirtualBuffer) -> Task {
@@ -108,6 +175,7 @@ impl TransferTaskBuilder {
             _type: TaskType::Transfer,
             reads: vec![],
             writes: vec![buffer.into()],
+            attachment_writes: vec![],
             callback: Some(Box::new(move |ctx, fif, resources| unsafe {
                 let buffer = resources.get_buffer(buffer);
 
@@ -121,6 +189,7 @@ impl TransferTaskBuilder {
             _type: TaskType::Transfer,
             reads: vec![],
             writes: vec![buffer.into()],
+            attachment_writes: vec![],
             callback: Some(Box::new(move |ctx, fif, resources| unsafe {
                 let buffer = resources.get_buffer(buffer);
 
@@ -134,6 +203,7 @@ impl TransferTaskBuilder {
             _type: TaskType::Transfer,
             reads: vec![src.into()],
             writes: vec![dst.into()],
+            attachment_writes: vec![],
             callback: Some(Box::new(move |ctx, fif, resources| unsafe {
                 let src = resources.get_buffer(src);
                 let dst = resources.get_buffer(dst);
@@ -159,7 +229,8 @@ pub struct TaskGraph {
 impl Default for TaskGraph {
     fn default() -> Self {
         let mut graph = Graph::<Task, TaskToTaskEdge>::new();
-        let root = graph.add_node(Task { reads: vec![], writes: vec![], callback: None, _type: TaskType::Root });
+
+        let root = graph.add_node(Task { _type: TaskType::Root, ..Default::default() });
 
         Self { graph, root }
     }
@@ -245,18 +316,26 @@ impl TaskGraph {
 
     // TODO: this implementation FORCES parallel edges or pipelines in the graph to be executed in lock-step, even though they can be executed completely separately (on separate queues even!)
     pub fn compile(self) -> CompiledTaskGraph {
+        // when false, forces every task to be serialized sequentially even if they do not depend on each other
+        let incremental_barrier_build = false;
+
         let topo_sorted_tasks = petgraph::algo::toposort(&self.graph, None).unwrap();
               
         let mut current_pass_index = 0;
         let mut current_resource_states = HashMap::<VirtualResource, ResourceState>::new();
         let mut accumulated_barriers_for_current_pass = HashMap::<VirtualResource, Barrier>::new();
+        let mut node_to_pass_index_mapping = HashMap::<NodeIndex, usize>::new();
         let mut passes = vec![Pass::Task { nodes: vec![] }];
 
         // initialize first time we access resources with the default NONE access flags and stage flags 
         for edge in self.graph.edge_weights() {
             current_resource_states.entry(edge.resource).or_insert(ResourceState {
                 stage_mask: vk::PipelineStageFlags2::ALL_COMMANDS,
-                access_mask: vk::AccessFlags2::MEMORY_WRITE
+                access_mask: vk::AccessFlags2::MEMORY_WRITE,
+                image_layout: match &edge.resource {
+                    VirtualResource::Buffer(_) => None,
+                    VirtualResource::Image(_) => Some(vk::ImageLayout::UNDEFINED),
+                }
             });
         }
 
@@ -294,7 +373,18 @@ impl TaskGraph {
                                 TaskType::Compute => vk::PipelineStageFlags2::COMPUTE_SHADER,
                                 TaskType::Transfer => vk::PipelineStageFlags2::ALL_TRANSFER,
                                 TaskType::Graphics => vk::PipelineStageFlags2::ALL_GRAPHICS,
+                                TaskType::Present => vk::PipelineStageFlags2::NONE,
                             };
+
+                            // if the resource has an associated image layout, fetch it
+                            let old_layout = current_resource_state.image_layout;
+                            let new_layout = new_task.attachment_writes.iter().find(|(r, _)| *r == resource).map(|(_, x)| *x);
+
+                            // otherwise, if we NEED a layout (i.e image resource), simply default to GENERAL LAYOUT
+                            let new_layout = new_layout.or_else(|| match resource {
+                                VirtualResource::Buffer(virtual_buffer) => None,
+                                VirtualResource::Image(virtual_image) => Some(vk::ImageLayout::GENERAL),
+                            });
 
                             // create barrier from the current state of resource to HOW the resource is being used in the new state
                             let to_access = edge.to;
@@ -304,19 +394,32 @@ impl TaskGraph {
                                 TaskType::Root => unreachable!(),
                                 TaskType::Compute => vk::AccessFlags2::SHADER_WRITE,
                                 TaskType::Transfer => vk::AccessFlags2::TRANSFER_WRITE,
-                                TaskType::Graphics => vk::AccessFlags2::SHADER_WRITE,
+                                TaskType::Present | TaskType::Graphics => match new_layout {
+                                    Some(vk::ImageLayout::GENERAL) => vk::AccessFlags2::SHADER_WRITE,
+                                    Some(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL) => vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                                    Some(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL) => vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,                                    
+                                    None => vk::AccessFlags2::SHADER_WRITE,
+                                    _ => unimplemented!()
+                                },
                             };
                             
                             let read_access = match new_task._type {
                                 TaskType::Root => unreachable!(),
                                 TaskType::Compute => vk::AccessFlags2::SHADER_READ,
                                 TaskType::Transfer => vk::AccessFlags2::TRANSFER_READ,
-                                TaskType::Graphics => vk::AccessFlags2::SHADER_READ,
+                                TaskType::Present | TaskType::Graphics => match new_layout {
+                                    Some(vk::ImageLayout::GENERAL) => vk::AccessFlags2::SHADER_READ,
+                                    Some(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL) => vk::AccessFlags2::COLOR_ATTACHMENT_READ,
+                                    Some(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL) => vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,                                    
+                                    None => vk::AccessFlags2::SHADER_READ,
+                                    _ => unimplemented!()
+                                },
                             };
                             
                             // FIXME: this is EXTREMELY conservative. must fix!
                             let to_state = ResourceState {
                                 stage_mask: new_task_pipeline_stage,
+                                image_layout: new_layout,
                                 access_mask: match to_access {
                                     Access::Write => write_only_access | read_access,
                                     Access::Read => read_access,
@@ -331,19 +434,39 @@ impl TaskGraph {
                                     src_stage_mask: current_resource_state.stage_mask,
                                     dst_stage_mask: to_state.stage_mask,
                                     src_access_mask: current_resource_state.access_mask,
-                                    dst_access_mask: to_state.access_mask
+                                    dst_access_mask: to_state.access_mask,
+                                    src_image_layout: old_layout,
+                                    dst_image_layout: new_layout,
                                 };
     
-                                accumulated_barriers_for_current_pass.entry(resource).or_insert(new_barrier).accumulate(new_barrier);
+                                
+                                // if there is no prior barrier sync point that we can write to, we must flush this task to a new pass
+                                // we can only do this if we KNOW already that the prev-task was in a previous pass
+                                // TODO: rewrite this. we should NOT be updating barriers in this part of the code. wtf do we do with resource state tracking???
+                                if (passes.len() >= 2 && node_to_pass_index_mapping.get(prev_task).map(|x| *x < current_pass_index).unwrap_or(false)) && incremental_barrier_build {
+                                    // just write the new barriers to the existing sync point
+                                    if let Pass::Barrier { barriers } = &mut passes[current_pass_index-1] {
+                                        barriers.insert(resource, new_barrier);
 
-                                // dependent tasks, must split into new pass
-                                must_flush_new_pass = true;
+                                    } else {
+                                        panic!();
+                                    }
+
+
+                                } else {
+                                    // accumulate new barriers, since will flush them to create the new pass
+                                    accumulated_barriers_for_current_pass.entry(resource).or_insert(new_barrier).accumulate(new_barrier);
+                                    must_flush_new_pass = true;
+                                }
+                                
                             }
                         }                 
                     }
                 }
 
                 if must_flush_new_pass {
+
+
                     // 1: flush any barriers that we have accumulated so far
                     let barriers = accumulated_barriers_for_current_pass.drain().collect::<HashMap::<VirtualResource, Barrier>>();
 
@@ -351,7 +474,11 @@ impl TaskGraph {
                     for (resource, barrier) in barriers.iter() {
                         let state = current_resource_states.get_mut(resource).unwrap();
                         state.access_mask = barrier.dst_access_mask;
-                        state.stage_mask = barrier.dst_stage_mask;                        
+                        state.stage_mask = barrier.dst_stage_mask;   
+
+                        if let Some(dst_image_layout) = barrier.dst_image_layout {
+                            state.image_layout = barrier.dst_image_layout;
+                        }
                     }
                     
                     // 3: swap to new Pass::Task with the new node       
@@ -361,15 +488,17 @@ impl TaskGraph {
                     passes.push(barrier_pass);
                     passes.push(single_task_pass);
                     current_pass_index += 2;
+                    node_to_pass_index_mapping.insert(new_task, current_pass_index);                    
                 } else {
                     if let Pass::Task { nodes } = &mut passes[current_pass_index] {
                         nodes.push(new_task);
+                        node_to_pass_index_mapping.insert(new_task, current_pass_index);
                     }
                 }
             }
         }
 
-        dbg!(&passes);
+        // dbg!(&passes);
 
         CompiledTaskGraph {
             graph: self,
@@ -391,6 +520,9 @@ enum Pass {
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 struct Barrier {
+    src_image_layout: Option<vk::ImageLayout>,
+    dst_image_layout: Option<vk::ImageLayout>,
+    
     src_stage_mask: lye::vk::PipelineStageFlags2,
     dst_stage_mask: lye::vk::PipelineStageFlags2,
     src_access_mask: lye::vk::AccessFlags2,
@@ -410,6 +542,14 @@ impl Barrier {
 struct ResourceState {
     stage_mask: lye::vk::PipelineStageFlags2,
     access_mask: lye::vk::AccessFlags2,
+    image_layout: Option<lye::vk::ImageLayout>,
+}
+
+#[derive(Clone, Copy)]
+pub struct PhysicalImage {
+    pub image: vk::Image,
+    pub image_view: vk::ImageView,
+    pub subresource_range: vk::ImageSubresourceRange
 }
 
 pub struct CompiledTaskGraph {
@@ -420,12 +560,13 @@ impl CompiledTaskGraph {
     pub(crate) unsafe fn execute(
         mut self,
         buffers: HashMap<VirtualBuffer, lye::vk::Buffer>,
-        image: HashMap<VirtualImage, lye::vk::Image>,
+        images: HashMap<VirtualImage, PhysicalImage>,
         ctx: &crate::context::InnerGraphicsContext,
         fif: &mut crate::per_frame_data::PerFrameData,
     ) {
         let resources = VirtualizedResources {
-            buffers: buffers.clone()
+            buffers: buffers.clone(),
+            images: images.clone()
         };
 
         for pass in self.passes {
@@ -461,7 +602,24 @@ impl CompiledTaskGraph {
                                 buffer_barriers.push(buffer_barrier);
                             },
                             VirtualResource::Image(virtual_image) => {
+                                let PhysicalImage { image, subresource_range, .. } = images[&virtual_image];
 
+                                let old_layout = barrier.src_image_layout.unwrap();
+                                let new_layout = barrier.dst_image_layout.unwrap();
+                                
+
+                                let image_barrier = vk::ImageMemoryBarrier2::default()
+                                    .old_layout(old_layout)
+                                    .new_layout(new_layout)
+                                    .src_stage_mask(barrier.src_stage_mask)
+                                    .dst_stage_mask(barrier.dst_stage_mask)
+                                    .src_access_mask(barrier.src_access_mask)
+                                    .dst_access_mask(barrier.dst_access_mask)
+                                    .src_queue_family_index(0)
+                                    .dst_queue_family_index(0)
+                                    .image(image)
+                                    .subresource_range(subresource_range); 
+                                image_barriers.push(image_barrier);
                             },
                         }
                     }
@@ -473,6 +631,12 @@ impl CompiledTaskGraph {
                     ctx.device.cmd_pipeline_barrier2(fif.cmd, &dependency_info);
                 },
             }
+        }
+    }
+    
+    pub(crate) fn debug(&self) {
+        for pass in self.passes.iter() {
+            dbg!(pass);
         }
     }
 }
@@ -505,7 +669,7 @@ fn completely_parallel() {
         .write(d)
         .dispatch()
     );
-        
+
     task_graph.compile();
 }
 
