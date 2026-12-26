@@ -11,7 +11,7 @@ pub unsafe fn create_swapchain(
     physical_device: vk::PhysicalDevice,
     device: &lye::Device,
     extent: vk::Extent2D,
-    binder: &Option<lye::ext::debug_utils::Device>,
+    binder: &crate::debug::DebugMarker,
     last_swapchain: Option<vk::SwapchainKHR>,
 ) -> (
     lye::khr::swapchain::Device,

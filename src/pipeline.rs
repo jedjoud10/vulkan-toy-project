@@ -116,7 +116,7 @@ pub enum PipelineCreateType {
 pub unsafe fn create_generic_pipeline(
     raw: &[u32],
     device: &lye::Device,
-    binder: &Option<lye::ext::debug_utils::Device>,
+    binder: &crate::debug::DebugMarker,
     pipeline_layout: vk::PipelineLayout,
     settings: &PipelineCreateSettings,
 ) -> GenericPipeline {
@@ -169,7 +169,7 @@ pub unsafe fn create_generic_pipeline(
     }
 }
 
-unsafe fn create_shader_module(raw: &[u32], device: &lye::Device, binder: &Option<lye::ext::debug_utils::Device>, name: &str) -> vk::ShaderModule {
+unsafe fn create_shader_module(raw: &[u32], device: &lye::Device, binder: &crate::debug::DebugMarker, name: &str) -> vk::ShaderModule {
     log::debug!("creating shader module for '{name}'");
     let shader_module_create_info = vk::ShaderModuleCreateInfo::default()
         .code(raw)
@@ -187,7 +187,7 @@ const DYNAMIC_STATES: &[vk::DynamicState] = &[vk::DynamicState::VIEWPORT, vk::Dy
 
 pub unsafe fn create_graphics_pipeline_mesh_shader(
     device: &lye::Device,
-    binder: &Option<lye::ext::debug_utils::Device>,
+    binder: &crate::debug::DebugMarker,
     shader_module: vk::ShaderModule,
     pipeline_layout: vk::PipelineLayout,
     name: &str,
@@ -282,7 +282,7 @@ pub unsafe fn create_graphics_pipeline_mesh_shader(
 
 pub unsafe fn create_graphics_pipeline(
     device: &lye::Device,
-    binder: &Option<lye::ext::debug_utils::Device>,
+    binder: &crate::debug::DebugMarker,
     shader_module: vk::ShaderModule,
     pipeline_layout: vk::PipelineLayout,
     spec_constants_vert: &Option<Vec<u32>>,
@@ -384,7 +384,7 @@ pub unsafe fn create_graphics_pipeline(
 
 pub unsafe fn create_single_entry_point_pipeline(
     device: &lye::Device,
-    binder: &Option<lye::ext::debug_utils::Device>,
+    binder: &crate::debug::DebugMarker,
     compute_shader_module: vk::ShaderModule,
     entry_point_name: &'static str,
     pipeline_layout: vk::PipelineLayout,
@@ -441,7 +441,7 @@ fn convert_spec_constants(spec_constants: &Option<Vec<u32>>) -> (Vec<u8>, Vec::<
     (data, specialization_entries)
 }
 
-pub unsafe fn create_bindless_pipeline_layout(device: &lye::Device, binder: &Option<lye::ext::debug_utils::Device>, descriptor_set_layout: vk::DescriptorSetLayout) -> vk::PipelineLayout {
+pub unsafe fn create_bindless_pipeline_layout(device: &lye::Device, binder: &crate::debug::DebugMarker, descriptor_set_layout: vk::DescriptorSetLayout) -> vk::PipelineLayout {
     let push_constant_range = vk::PushConstantRange::default()
         .offset(0)
         .size(128u32)
@@ -467,7 +467,7 @@ pub unsafe fn create_bindless_pipeline_layout(device: &lye::Device, binder: &Opt
 
 pub struct PipelineCompilationContext {
     pub device: lye::Device,
-    pub debug_marker: Option<lye::ext::debug_utils::Device>,
+    pub debug_marker: crate::debug::DebugMarker,
     pub main_pipeline_layout: vk::PipelineLayout,
 }
 

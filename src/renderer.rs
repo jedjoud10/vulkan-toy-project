@@ -383,17 +383,14 @@ impl InternalApp {
 
         let mut storage_images_allocator = per_frame_data::BindlessImageAllocator::new();
         storage_images_allocator.push(swapchain_image_view);
-        storage_images_allocator.push(self.render_targets.rendered_image_view);
+        storage_images_allocator.push(self.render_targets.rendered_image.view);
         storage_images_allocator.push(self.skybox.skybox_array_image_view);
         storage_images_allocator.push(self.skybox.ambient_skybox_array_image_view);
         storage_images_allocator.push(self.skybox.clouds_image_view);
         storage_images_allocator.push(chunk_generation.readback_voxel_image.image_view);
                 
         // add bloom storage image views
-        let bloom_storage_images_start_index = storage_images_allocator.current();
-        for bloom_storage_image_view in self.render_targets.bloom_mip_image_views.iter() {
-            storage_images_allocator.push(*bloom_storage_image_view);
-        }
+        let bloom_storage_images_start_index = self.render_targets.bloom_image.add_mip_views_to_allocator(&mut storage_images_allocator);
 
         // create bindless descriptor write for storage buffers
         let mut storage_buffer_allocator = per_frame_data::BindlessBufferAllocator::new();
@@ -407,14 +404,11 @@ impl InternalApp {
         sampled_images_allocator.push(self.skybox.skybox_image_view);
         sampled_images_allocator.push(self.skybox.ambient_skybox_image_view);
         sampled_images_allocator.push(self.skybox.clouds_image_view);
-        sampled_images_allocator.push(self.render_targets.rendered_image_view);
+        sampled_images_allocator.push(self.render_targets.rendered_image.view);
         
         // add bloom sampled image views
-        let bloom_sampled_images_entire_bloom_image_index = sampled_images_allocator.push(self.render_targets.entire_bloom_image_view);
-        let bloom_sampled_images_specific_mip_image_views_start_index = bloom_sampled_images_entire_bloom_image_index + 1;
-        for bloom_sampled_image_view in self.render_targets.bloom_mip_image_views.iter() {
-            sampled_images_allocator.push(*bloom_sampled_image_view);
-        }
+        let bloom_sampled_images_entire_bloom_image_index = sampled_images_allocator.push(self.render_targets.bloom_image.view);
+        let bloom_sampled_images_specific_mip_image_views_start_index = self.render_targets.bloom_image.add_mip_views_to_allocator(&mut sampled_images_allocator);
 
         // add material sampled image views
         for material in self.materials.iter_mut() {
@@ -944,7 +938,7 @@ impl InternalApp {
         task_graph.add(graphics_task.dispatch());
         
 
-        let bloom_image_mip_count = self.render_targets.bloom_mip_image_views.len() as u32;
+        let bloom_image_mip_count = self.render_targets.bloom_image.mip_views.as_ref().unwrap().len() as u32;
         let bloom_pass = ComputeTaskBuilder::new()
             .read(virtual_rendered_image)
             .write(virtual_rendered_bloom)
@@ -1131,11 +1125,10 @@ impl InternalApp {
         virtual_images.insert(virtual_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.skybox_image, subresource_range: skybox_subresource_range, image_view: self.skybox.skybox_image_view });
         virtual_images.insert(virtual_ambient_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.ambient_skybox_image, subresource_range: skybox_subresource_range, image_view: self.skybox.ambient_skybox_image_view });
         
-        virtual_images.insert(virtual_rendered_image, crate::task_graph::PhysicalImage { image: self.render_targets.rendered_image, subresource_range: subresource_range, image_view: self.render_targets.rendered_image_view });
-        virtual_images.insert(virtual_depth_image, crate::task_graph::PhysicalImage { image: self.render_targets.rendered_depth_image, subresource_range: depth_subresource_range, image_view: self.render_targets.rendered_depth_image_image_view });
+        virtual_images.insert(virtual_rendered_image, self.render_targets.rendered_image.to_physical_image());
+        virtual_images.insert(virtual_depth_image, self.render_targets.rendered_depth.to_physical_image());
         
-        let bloom_entire_subresource_range = vk::ImageSubresourceRange::default().level_count(vk::REMAINING_MIP_LEVELS).layer_count(1).aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).base_array_layer(0);
-        virtual_images.insert(virtual_rendered_bloom, crate::task_graph::PhysicalImage { image: self.render_targets.bloom_image, subresource_range: bloom_entire_subresource_range, image_view: self.render_targets.entire_bloom_image_view });
+        virtual_images.insert(virtual_rendered_bloom, self.render_targets.bloom_image.to_physical_image());
         
         virtual_images.insert(virtual_swapchain, crate::task_graph::PhysicalImage { image: swapchain_image, subresource_range: subresource_range, image_view: swapchain_image_view });
         
