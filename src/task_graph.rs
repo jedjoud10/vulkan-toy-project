@@ -1,7 +1,10 @@
 use core::panic;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::{any::Any, collections::{HashMap, HashSet, VecDeque}};
 use lye::vk;
 use petgraph::{Graph, graph::NodeIndex, visit::EdgeRef};
+
+// entire system is heavily inspired from phobos's task/render pass system
+// https://github.com/jedjoud10/phobos-rs/blob/master/src/graph/pass_graph.rs
 
 pub struct VirtualizedResources {   
     buffers: HashMap<VirtualBuffer, vk::Buffer>,
@@ -20,7 +23,7 @@ impl VirtualizedResources {
     }
 }
 
-pub type TaskCallback = Box<dyn FnOnce(&crate::context::GraphicsContext, &crate::per_frame_data::PerFrameData, &VirtualizedResources)>;
+pub type TaskCallback<U> = Box<dyn FnOnce(&crate::context::GraphicsContext, &mut crate::per_frame_data::PerFrameData, &VirtualizedResources, &U)>;
 
 #[derive(Default)]
 pub enum TaskType {
@@ -32,15 +35,19 @@ pub enum TaskType {
     Present,
 }
 
-#[derive(Default)]
-pub struct Task {
+pub struct Task<U> {
     _type: TaskType,
     reads: Vec<VirtualResource>,
     writes: Vec<VirtualResource>,
     attachment_writes: Vec<(VirtualResource, vk::ImageLayout)>,
-    callback: Option<TaskCallback>,
+    callback: Option<TaskCallback<U>>,
 }
 
+impl<U> Default for Task<U>{
+    fn default() -> Self {
+        Self { _type: Default::default(), reads: Default::default(), writes: Default::default(), attachment_writes: Default::default(), callback: Default::default() }
+    }
+}
 
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,8 +92,8 @@ struct TaskToTaskEdge {
     pub to: Access,
 }
 
-pub struct ComputeTaskBuilder(Task);
-impl ComputeTaskBuilder {
+pub struct ComputeTaskBuilder<U>(Task<U>);
+impl<U> ComputeTaskBuilder<U> {
     pub fn new() -> Self {
         Self(Task {
             _type: TaskType::Compute,
@@ -104,35 +111,35 @@ impl ComputeTaskBuilder {
         self.0.writes.push(r.into());
         self
     }
-    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &crate::per_frame_data::PerFrameData, &VirtualizedResources) + 'static) -> Self {
+    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &mut crate::per_frame_data::PerFrameData, &VirtualizedResources, &U) + 'static) -> Self {
         self.0.callback = Some(Box::new(task));
         self
     }
-    pub fn dispatch(self) -> Task {
+    pub fn dispatch(self) -> Task<U> {
         self.0
     }
 }
 
 
-pub struct PresentTaskBuilder(Task);
-impl PresentTaskBuilder {
+pub struct PresentTaskBuilder<U>(Task<U>);
+impl<U> PresentTaskBuilder<U> {
     pub fn present(swapchain: VirtualImage) -> Self {
         Self(Task {
-            _type: TaskType::Compute,
+            _type: TaskType::Present,
             reads: Default::default(),
             writes: vec![swapchain.into()],
             attachment_writes: vec![(swapchain.into(), vk::ImageLayout::PRESENT_SRC_KHR)],
             callback: None
         })
     }
-    pub fn dispatch(self) -> Task {
+    pub fn dispatch(self) -> Task<U> {
         self.0
     }
 }
 
 
-pub struct GraphicsTaskBuilder(Task);
-impl GraphicsTaskBuilder {
+pub struct GraphicsTaskBuilder<U>(Task<U>);
+impl<U> GraphicsTaskBuilder<U> {
     pub fn new() -> Self {
         Self(Task {
             _type: TaskType::Graphics,
@@ -159,24 +166,24 @@ impl GraphicsTaskBuilder {
         self.0.attachment_writes.push((r.into(), target));
         self
     }
-    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &crate::per_frame_data::PerFrameData, &VirtualizedResources) + 'static) -> Self {
+    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &mut crate::per_frame_data::PerFrameData, &VirtualizedResources, &U) + 'static) -> Self {
         self.0.callback = Some(Box::new(task));
         self
     }
-    pub fn dispatch(self) -> Task {
+    pub fn dispatch(self) -> Task<U> {
         self.0
     }
 }
 
-pub struct TransferTaskBuilder(Task);
-impl TransferTaskBuilder {
-    pub(crate) fn clear_buffer(buffer: VirtualBuffer) -> Task {
+pub struct TransferTaskBuilder<U>(Task<U>);
+impl<U> TransferTaskBuilder<U> {
+    pub(crate) fn clear_buffer(buffer: VirtualBuffer) -> Task<U> {
         Task {
             _type: TaskType::Transfer,
             reads: vec![],
             writes: vec![buffer.into()],
             attachment_writes: vec![],
-            callback: Some(Box::new(move |ctx, fif, resources| unsafe {
+            callback: Some(Box::new(move |ctx, fif, resources, _| unsafe {
                 let buffer = resources.get_buffer(buffer);
 
                 ctx.device.cmd_fill_buffer(fif.cmd, buffer, 0, vk::WHOLE_SIZE, 0);
@@ -184,13 +191,13 @@ impl TransferTaskBuilder {
         }
     }
 
-    pub(crate) fn write_buffer(buffer: VirtualBuffer, data: Vec<u8>) -> Task {
+    pub(crate) fn write_buffer(buffer: VirtualBuffer, data: Vec<u8>) -> Task<U> {
         Task {
             _type: TaskType::Transfer,
             reads: vec![],
             writes: vec![buffer.into()],
             attachment_writes: vec![],
-            callback: Some(Box::new(move |ctx, fif, resources| unsafe {
+            callback: Some(Box::new(move |ctx, fif, resources, _| unsafe {
                 let buffer = resources.get_buffer(buffer);
 
                 ctx.device.cmd_update_buffer(fif.cmd, buffer, 0, &data);
@@ -198,13 +205,13 @@ impl TransferTaskBuilder {
         }
     }
 
-    pub(crate) fn copy_buffer_to_buffer(src: VirtualBuffer, dst: VirtualBuffer, src_offset: u64, dst_offset: u64, size: u64) -> Task {
+    pub(crate) fn copy_buffer_to_buffer(src: VirtualBuffer, dst: VirtualBuffer, src_offset: u64, dst_offset: u64, size: u64) -> Task<U> {
         Task {
             _type: TaskType::Transfer,
             reads: vec![src.into()],
             writes: vec![dst.into()],
             attachment_writes: vec![],
-            callback: Some(Box::new(move |ctx, fif, resources| unsafe {
+            callback: Some(Box::new(move |ctx, fif, resources, _| unsafe {
                 let src = resources.get_buffer(src);
                 let dst = resources.get_buffer(dst);
                 
@@ -221,14 +228,14 @@ impl TransferTaskBuilder {
     }
 }
 
-pub struct TaskGraph {
-    graph: Graph<Task, TaskToTaskEdge>,
+pub struct TaskGraph<U> {
+    graph: Graph<Task<U>, TaskToTaskEdge>,
     root: NodeIndex,
 }
 
-impl Default for TaskGraph {
+impl<U> Default for TaskGraph<U> {
     fn default() -> Self {
-        let mut graph = Graph::<Task, TaskToTaskEdge>::new();
+        let mut graph = Graph::<Task<U>, TaskToTaskEdge>::new();
 
         let root = graph.add_node(Task { _type: TaskType::Root, ..Default::default() });
 
@@ -236,8 +243,8 @@ impl Default for TaskGraph {
     }
 }
 
-impl TaskGraph {    
-    pub fn add(&mut self, t: Task) {
+impl<U> TaskGraph<U> {    
+    pub fn add(&mut self, t: Task<U>) {
         // reasources that are either read or written to by this task
         let new_reads: HashSet<VirtualResource> = HashSet::from_iter(t.reads.iter().cloned());
         let new_writes: HashSet<VirtualResource> = HashSet::from_iter(t.writes.iter().cloned());
@@ -315,7 +322,7 @@ impl TaskGraph {
     }
 
     // TODO: this implementation FORCES parallel edges or pipelines in the graph to be executed in lock-step, even though they can be executed completely separately (on separate queues even!)
-    pub fn compile(self) -> CompiledTaskGraph {
+    pub fn compile(self) -> CompiledTaskGraph<U> {
         // when false, forces every task to be serialized sequentially even if they do not depend on each other
         let incremental_barrier_build = false;
 
@@ -394,26 +401,28 @@ impl TaskGraph {
                                 TaskType::Root => unreachable!(),
                                 TaskType::Compute => vk::AccessFlags2::SHADER_WRITE,
                                 TaskType::Transfer => vk::AccessFlags2::TRANSFER_WRITE,
-                                TaskType::Present | TaskType::Graphics => match new_layout {
+                                TaskType::Graphics => match new_layout {
                                     Some(vk::ImageLayout::GENERAL) => vk::AccessFlags2::SHADER_WRITE,
                                     Some(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL) => vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
                                     Some(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL) => vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_WRITE,                                    
                                     None => vk::AccessFlags2::SHADER_WRITE,
                                     _ => unimplemented!()
                                 },
+                                TaskType::Present => vk::AccessFlags2::NONE
                             };
                             
                             let read_access = match new_task._type {
                                 TaskType::Root => unreachable!(),
                                 TaskType::Compute => vk::AccessFlags2::SHADER_READ,
                                 TaskType::Transfer => vk::AccessFlags2::TRANSFER_READ,
-                                TaskType::Present | TaskType::Graphics => match new_layout {
+                                TaskType::Graphics => match new_layout {
                                     Some(vk::ImageLayout::GENERAL) => vk::AccessFlags2::SHADER_READ,
                                     Some(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL) => vk::AccessFlags2::COLOR_ATTACHMENT_READ,
                                     Some(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL) => vk::AccessFlags2::DEPTH_STENCIL_ATTACHMENT_READ,                                    
                                     None => vk::AccessFlags2::SHADER_READ,
                                     _ => unimplemented!()
                                 },
+                                TaskType::Present => vk::AccessFlags2::NONE
                             };
                             
                             // FIXME: this is EXTREMELY conservative. must fix!
@@ -552,17 +561,18 @@ pub struct PhysicalImage {
     pub subresource_range: vk::ImageSubresourceRange
 }
 
-pub struct CompiledTaskGraph {
-    graph: TaskGraph,
+pub struct CompiledTaskGraph<U> {
+    graph: TaskGraph<U>,
     passes: Vec<Pass>,
 }
-impl CompiledTaskGraph {
+impl<U> CompiledTaskGraph<U> {
     pub(crate) unsafe fn execute(
         mut self,
         buffers: HashMap<VirtualBuffer, lye::vk::Buffer>,
         images: HashMap<VirtualImage, PhysicalImage>,
         ctx: &crate::context::InnerGraphicsContext,
         fif: &mut crate::per_frame_data::PerFrameData,
+        user_data: &U,
     ) {
         let resources = VirtualizedResources {
             buffers: buffers.clone(),
@@ -576,7 +586,7 @@ impl CompiledTaskGraph {
                         let node = self.graph.graph.node_weight_mut(node_index).unwrap();
                     
                         if let Some(callback) = node.callback.take() {
-                            callback(ctx, fif, &resources);
+                            callback(ctx, fif, &resources, user_data);
                         }
                     }
                 },
@@ -641,223 +651,232 @@ impl CompiledTaskGraph {
     }
 }
 
+#[cfg(test)]
+mod task_graph_tests {
 
-#[test]
-fn completely_parallel() {
-    let a = VirtualBuffer("a");
-    let b = VirtualBuffer("b");
-    let c = VirtualBuffer("c");
-    let d = VirtualBuffer("d");
+    type ComputeTaskBuilder = super::ComputeTaskBuilder::<()>;
+    type TaskGraph = super::TaskGraph::<()>;
+    use super::{VirtualBuffer, VirtualImage};
 
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(a)
-        .dispatch()
-    );
-    
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(b)
-        .dispatch()
-    );
+    #[test]
+    fn completely_parallel() {
+        let a = VirtualBuffer("a");
+        let b = VirtualBuffer("b");
+        let c = VirtualBuffer("c");
+        let d = VirtualBuffer("d"); 
 
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(c)
-        .dispatch()
-    );
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(a)
+            .dispatch()
+        );
 
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(d)
-        .dispatch()
-    );
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(b)
+            .dispatch()
+        );  
 
-    task_graph.compile();
-}
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(c)
+            .dispatch()
+        );  
 
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(d)
+            .dispatch()
+        );  
 
-#[test]
-fn edge_case() {
-    let buffer = VirtualBuffer("buffer");
-    let buffer2 = VirtualBuffer("buffer2");
-    
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(buffer)
-        .dispatch()
-    );
-    
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .write(buffer2)
-        .dispatch()
-    );
-
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .read(buffer2)
-        .dispatch()
-    );
-
-    task_graph.compile();
-}
+        task_graph.compile();
+    }   
 
 
-#[test]
-fn pipeline() {
-    let buffer = VirtualBuffer("buffer");
-    
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .write(buffer)
-        .dispatch() 
-    );
-    
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .write(buffer)
-        .dispatch()
-    );
+    #[test]
+    fn edge_case() {
+        let buffer = VirtualBuffer("buffer");
+        let buffer2 = VirtualBuffer("buffer2");
 
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .write(buffer)
-        .dispatch()
-    );
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(buffer)
+            .dispatch()
+        );
 
-    task_graph.compile();
-}
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .write(buffer2)
+            .dispatch()
+        );  
 
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .read(buffer2)
+            .dispatch()
+        );  
 
-#[test]
-fn write_after_write() {
-    let buffer = VirtualBuffer("buffer");
-    
-    
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(buffer)
-        .dispatch()
-    );
-
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(buffer)
-        .dispatch()
-    );
-
-    task_graph.compile();
-}
+        task_graph.compile();
+    }   
 
 
-#[test]
-fn simple_read() {
-    let buffer = VirtualBuffer("buffer");
-    
-    
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .dispatch()
-    );
+    #[test]
+    fn pipeline() {
+        let buffer = VirtualBuffer("buffer");
 
-    task_graph.compile();
-}
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .write(buffer)
+            .dispatch() 
+        );
 
-#[test]
-fn simple_write() {
-    let buffer = VirtualBuffer("buffer");
-    
-    
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(buffer)
-        .dispatch()
-    );
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .write(buffer)
+            .dispatch()
+        );  
 
-    task_graph.compile();
-}
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .write(buffer)
+            .dispatch()
+        );  
 
-#[test]
-fn simple_write_read() {
-    let buffer = VirtualBuffer("buffer");
-    
-    
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(buffer)
-        .dispatch()
-    );
-
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .dispatch()
-    );
-
-    task_graph.compile();
-}
-
-#[test]
-fn simple_read_write() {
-    let buffer = VirtualBuffer("buffer");
-    
-    
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .dispatch()
-    );
-
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(buffer)
-        .dispatch()
-    );
-
-    task_graph.compile();
-}
+        task_graph.compile();
+    }   
 
 
-#[test]
-fn parallel_read() {
-    let buffer = VirtualBuffer("buffer");
-    
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .dispatch()
-    );
-    
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .dispatch()
-    );
-
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(buffer)
-        .dispatch()
-    );
-
-    task_graph.compile();
-}
+    #[test]
+    fn write_after_write() {
+        let buffer = VirtualBuffer("buffer");
 
 
-#[test]
-fn test_task_graph() {
-    let buffer = VirtualBuffer("buffer");
-    
-    let mut task_graph = TaskGraph::default();
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .dispatch()
-    );
-    
-    task_graph.add(ComputeTaskBuilder::new()
-        .write(buffer)
-        .dispatch()
-    );
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(buffer)
+            .dispatch()
+        );  
 
-    task_graph.add(ComputeTaskBuilder::new()
-        .read(buffer)
-        .dispatch()
-    );
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(buffer)
+            .dispatch()
+        );  
 
-    task_graph.compile();
+        task_graph.compile();
+    }   
+
+
+    #[test]
+    fn simple_read() {
+        let buffer = VirtualBuffer("buffer");
+
+
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .dispatch()
+        );  
+
+        task_graph.compile();
+    }   
+
+    #[test]
+    fn simple_write() {
+        let buffer = VirtualBuffer("buffer");
+
+
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(buffer)
+            .dispatch()
+        );  
+
+        task_graph.compile();
+    }   
+
+    #[test]
+    fn simple_write_read() {
+        let buffer = VirtualBuffer("buffer");
+
+
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(buffer)
+            .dispatch()
+        );  
+
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .dispatch()
+        );  
+
+        task_graph.compile();
+    }   
+
+    #[test]
+    fn simple_read_write() {
+        let buffer = VirtualBuffer("buffer");
+
+
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .dispatch()
+        );  
+
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(buffer)
+            .dispatch()
+        );  
+
+        task_graph.compile();
+    }   
+
+
+    #[test]
+    fn parallel_read() {
+        let buffer = VirtualBuffer("buffer");
+
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .dispatch()
+        );
+
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .dispatch()
+        );  
+
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(buffer)
+            .dispatch()
+        );  
+
+        task_graph.compile();
+    }   
+
+
+    #[test]
+    fn test_task_graph() {
+        let buffer = VirtualBuffer("buffer");
+
+        let mut task_graph = TaskGraph::default();
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .dispatch()
+        );
+
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(buffer)
+            .dispatch()
+        );  
+
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(buffer)
+            .dispatch()
+        );  
+
+        task_graph.compile();
+    }
+
+
 }

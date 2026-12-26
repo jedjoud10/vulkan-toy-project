@@ -797,7 +797,7 @@ impl InternalApp {
         task_graph.add(crate::task_graph::ComputeTaskBuilder::new()
             .write(virtual_skybox_resource)
             .write(virtual_clouds_resource)
-            .set_function(|ctx, fif, virtualized| unsafe {
+            .set_function(|ctx, fif, virtualized, _| unsafe {
                 ctx.device.cmd_bind_pipeline(
                     fif.cmd,
                     vk::PipelineBindPoint::COMPUTE,
@@ -870,7 +870,7 @@ impl InternalApp {
         task_graph.add(crate::task_graph::ComputeTaskBuilder::new()
             .read(virtual_skybox_resource)
             .write(virtual_ambient_skybox_resource)
-            .set_function(|ctx, fif, virtualized| unsafe {
+            .set_function(|ctx, fif, virtualized, _| unsafe {
                 ctx.device.cmd_bind_pipeline(
                     fif.cmd,
                     vk::PipelineBindPoint::COMPUTE,
@@ -1186,7 +1186,7 @@ impl InternalApp {
             .shader_read(virtual_skybox_resource)
             .attachment_write(virtual_rendered_image, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .attachment_write(virtual_depth_image, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-            .set_function(move |ctx, fif, virtualized| unsafe {
+            .set_function(move |ctx, fif, virtualized, user: &InternalApp| unsafe {
                 // self.context.device.cmd_bind_pipeline(
                 //     cmd,
                 //     vk::PipelineBindPoint::COMPUTE,
@@ -1302,14 +1302,14 @@ impl InternalApp {
             
                 ctx.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
 
-                /*
                 // render models
-                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED]);
-                for model in self.models.iter() {
-                    model.render(cmd, &self.context.device, self.context.main_pipeline_layout);
+                ctx.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *ctx.graphics_pipelines[RASTERIZED]);
+                for model in user.models.iter() {
+                    model.render(cmd, &ctx.device, ctx.main_pipeline_layout);
                 }
-            
-                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_INSTANCED]);
+                
+                /*
+                ctx.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *ctx.graphics_pipelines[RASTERIZED_INSTANCED]);
                 let model = self.models.last().unwrap();
             
                 let mut instances: Vec<vek::Vec3<f32>> = vec![];
@@ -1327,11 +1327,9 @@ impl InternalApp {
                 // self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.graphics_pipelines[RASTERIZED_MS_CHUNKS]);
                 // self.extended_dynamic_state3_device.cmd_set_polygon_mode(cmd, polygon_mode);
                 
-                /*
-                self.context.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *self.context.graphics_pipelines[RASTERIZED_CHUNKS]);
-                self.terrain.render_all_chunks(ctx, cmd, scratch_buffer, &self.materials);
-                */
-
+                ctx.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *ctx.graphics_pipelines[RASTERIZED_CHUNKS]);
+                user.terrain.render_all_chunks(ctx, cmd, &mut fif.scratch_buffer, &user.materials);
+                
                 ctx.device.cmd_end_rendering(cmd);
             });
         task_graph.add(graphics_task.dispatch());
@@ -1382,7 +1380,7 @@ impl InternalApp {
         let bloom_pass = crate::task_graph::ComputeTaskBuilder::new()
             .read(virtual_rendered_image)
             .write(virtual_rendered_bloom)
-            .set_function(move |ctx, fif, virtualized| unsafe {
+            .set_function(move |ctx, fif, virtualized, _| unsafe {
 
                 let (bloom_image, _) = virtualized.get_image(virtual_rendered_bloom);
                 
@@ -1520,8 +1518,9 @@ impl InternalApp {
 
         let post_process_pass = crate::task_graph::ComputeTaskBuilder::new()
             .read(virtual_rendered_bloom)
+            .read(virtual_rendered_image)            
             .write(virtual_swapchain)
-            .set_function(move |ctx, fif, virtualized| unsafe {
+            .set_function(move |ctx, fif, virtualized, _| unsafe {
                 let cmd = fif.cmd;
 
                 ctx.device.cmd_bind_pipeline(
@@ -1652,7 +1651,7 @@ impl InternalApp {
         virtual_images.insert(virtual_swapchain, crate::task_graph::PhysicalImage { image: swapchain_image, subresource_range: subresource_range, image_view: swapchain_image_view });
         
 
-        compiled.execute(virtual_buffers, virtual_images, &self.context, &mut per_frame_data);
+        compiled.execute(virtual_buffers, virtual_images, &self.context, &mut per_frame_data, &self);
 
         
         let PerFrameData {

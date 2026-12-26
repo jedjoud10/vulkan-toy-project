@@ -706,7 +706,7 @@ impl InnerGraphicsContext {
     pub unsafe fn acquire_present_per_frame_loop_with_task_graph(
         &mut self, 
         frame_count: &mut u64,
-        callback: impl FnOnce(&InnerGraphicsContext, &mut FrameInFlightAcquireInfo, &mut crate::task_graph::TaskGraph),
+        callback: impl FnOnce(&InnerGraphicsContext, &mut FrameInFlightAcquireInfo, &mut crate::task_graph::TaskGraph<()>),
     ) {
         let mut data = self.acquire_no_swapchain(frame_count);
         let mut task_graph = crate::task_graph::TaskGraph::default();
@@ -792,7 +792,7 @@ fn create_context_test_task_graph() {
             context.acquire_present_per_frame_loop(&mut frame_count, |ctx, fif| {
                 let cmd = fif.per_frame_data.cmd;
 
-                let mut task_graph = crate::task_graph::TaskGraph::default();
+                let mut task_graph = crate::task_graph::TaskGraph::<()>::default();
                 
                 let resource = crate::task_graph::VirtualBuffer("buffer");
                 task_graph.add(crate::task_graph::TransferTaskBuilder::clear_buffer(resource));
@@ -807,7 +807,7 @@ fn create_context_test_task_graph() {
                 ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
                 fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
 
-                compiled.execute(HashMap::from_iter(std::iter::once((resource, buffer.buffer))), HashMap::new(), ctx, &mut fif.per_frame_data);
+                compiled.execute(HashMap::from_iter(std::iter::once((resource, buffer.buffer))), HashMap::new(), ctx, &mut fif.per_frame_data, &());
 
                 ctx.device.end_command_buffer(cmd).unwrap();
             });
