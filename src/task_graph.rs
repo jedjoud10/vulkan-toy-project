@@ -36,6 +36,7 @@ pub enum TaskType {
 }
 
 pub struct Task<U> {
+    task_debug_name: &'static str,
     _type: TaskType,
     reads: Vec<VirtualResource>,
     writes: Vec<VirtualResource>,
@@ -45,7 +46,14 @@ pub struct Task<U> {
 
 impl<U> Default for Task<U>{
     fn default() -> Self {
-        Self { _type: Default::default(), reads: Default::default(), writes: Default::default(), image_write_with_layout: Default::default(), callback: Default::default() }
+        Self {
+            task_debug_name: "",
+            _type: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
+            image_write_with_layout: Default::default(),
+            callback: Default::default()
+        }
     }
 }
 
@@ -96,6 +104,7 @@ pub struct ComputeTaskBuilder<U>(Task<U>);
 impl<U> ComputeTaskBuilder<U> {
     pub fn new() -> Self {
         Self(Task {
+            task_debug_name: "",
             _type: TaskType::Compute,
             reads: Default::default(),
             writes: Default::default(),
@@ -109,6 +118,10 @@ impl<U> ComputeTaskBuilder<U> {
     }
     pub fn write(mut self, r: impl Into<VirtualResource>) -> Self {
         self.0.writes.push(r.into());
+        self
+    }
+    pub fn debug_name(mut self, name: &'static str) -> Self {
+        self.0.task_debug_name = name;
         self
     }
     pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &mut crate::per_frame_data::PerFrameData, &VirtualizedResources, &U) + 'static) -> Self {
@@ -125,6 +138,7 @@ pub struct PresentTaskBuilder;
 impl PresentTaskBuilder {
     pub fn present<U>(swapchain: VirtualImage) -> Task<U> {
         Task::<U> {
+            task_debug_name: "present",
             _type: TaskType::Present,
             reads: Default::default(),
             writes: vec![swapchain.into()],
@@ -139,6 +153,7 @@ pub struct GraphicsTaskBuilder<U>(Task<U>);
 impl<U> GraphicsTaskBuilder<U> {
     pub fn new() -> Self {
         Self(Task {
+            task_debug_name: "",
             _type: TaskType::Graphics,
             reads: Default::default(),
             writes: Default::default(),
@@ -163,6 +178,10 @@ impl<U> GraphicsTaskBuilder<U> {
         self.0.image_write_with_layout.push((r.into(), target));
         self
     }
+    pub fn debug_name(mut self, name: &'static str) -> Self {
+        self.0.task_debug_name = name;
+        self
+    }
     pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &mut crate::per_frame_data::PerFrameData, &VirtualizedResources, &U) + 'static) -> Self {
         self.0.callback = Some(Box::new(task));
         self
@@ -176,6 +195,7 @@ pub struct TransferTaskBuilder;
 impl TransferTaskBuilder {
     pub(crate) fn clear_buffer<U>(buffer: VirtualBuffer) -> Task<U> {
         Task {
+            task_debug_name: "clear buffer",
             _type: TaskType::Transfer,
             reads: vec![],
             writes: vec![buffer.into()],
@@ -190,6 +210,7 @@ impl TransferTaskBuilder {
 
     pub(crate) fn write_buffer<U>(buffer: VirtualBuffer, data: Vec<u8>) -> Task<U> {
         Task {
+            task_debug_name: "write buffer",
             _type: TaskType::Transfer,
             reads: vec![],
             writes: vec![buffer.into()],
@@ -204,6 +225,7 @@ impl TransferTaskBuilder {
 
     pub(crate) fn clear_image<U>(image: VirtualImage) -> Task<U> {
         Task {
+            task_debug_name: "clear image",
             _type: TaskType::Transfer,
             reads: vec![],
             writes: vec![image.into()],
@@ -227,6 +249,7 @@ impl TransferTaskBuilder {
 
     pub(crate) fn copy_buffer_to_buffer<U>(src: VirtualBuffer, dst: VirtualBuffer, src_offset: u64, dst_offset: u64, size: u64) -> Task<U> {
         Task {
+            task_debug_name: "copy buffer to buffer",
             _type: TaskType::Transfer,
             reads: vec![src.into()],
             writes: vec![dst.into()],
@@ -737,21 +760,44 @@ impl<U> CompiledTaskGraph<U> {
         fif: &mut crate::per_frame_data::PerFrameData,
         user_data: &U,
     ) {
+        let mut current_task_pass_index = 0usize;
+
         let resources = VirtualizedResources {
             buffers: buffers.clone(),
             images: images.clone()
         };
 
+        let mut regions = Vec::<crate::others::Region>::new();
+
         for pass in self.passes {
             match pass {
                 Pass::Task { nodes } => {
+                    ctx.device.cmd_write_timestamp2(fif.cmd, vk::PipelineStageFlags2::ALL_COMMANDS, fif.query_pools.query_pool, current_task_pass_index as u32);
+                    
+                    let mut task_debug_names = Vec::<&'static str>::new();
+
                     for node_index in nodes {
+
                         let node = self.graph.graph.node_weight_mut(node_index).unwrap();
                     
                         if let Some(callback) = node.callback.take() {
                             callback(ctx, fif, &resources, user_data);
                         }
+
+                        if node.task_debug_name.is_empty() {
+                            task_debug_names.push("unset");
+                        } else {
+                            task_debug_names.push(node.task_debug_name);
+                        }
                     }
+
+                    task_debug_names.sort();
+                    regions.push(crate::others::Region {
+                        debug_name: task_debug_names.join(" - "),
+                        previous_delta_millis: 0f64,
+                    });
+
+                    current_task_pass_index += 1;
                 },
                 Pass::Barrier { barriers } => {
                     let mut image_barriers = Vec::<lye::vk::ImageMemoryBarrier2<'static>>::new();
@@ -805,6 +851,15 @@ impl<U> CompiledTaskGraph<U> {
                 },
             }
         }
+
+        ctx.device.cmd_write_timestamp2(fif.cmd, vk::PipelineStageFlags2::ALL_COMMANDS, fif.query_pools.query_pool, current_task_pass_index as u32);
+
+        let regions = crate::others::Regions {
+            regions,
+            query_pool_count: current_task_pass_index+1,
+        };
+
+        fif.query_pools.queries_data = Some(regions);
     }
     
     pub(crate) fn debug(&self) {
