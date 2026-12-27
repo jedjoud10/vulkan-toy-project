@@ -2,6 +2,8 @@ use lye::vk;
 use gpu_allocator::vulkan::{Allocation, Allocator};
 
 use crate::context::GraphicsContext;
+
+
 pub struct Skybox {
     pub skybox_image: vk::Image,
     pub skybox_image_view: vk::ImageView,

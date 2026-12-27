@@ -213,7 +213,7 @@ impl Material {
         }
     }
 
-    pub unsafe fn destroy(self, device: &lye::Device, allocator: &mut Allocator) {
+    pub unsafe fn destroy(mut self, device: &lye::Device, allocator: &mut Allocator) {
         self.tex1.destroy(device, allocator);
         self.tex2.destroy(device, allocator);
     }
@@ -221,8 +221,8 @@ impl Material {
     pub fn add_per_frame_sampled_images(&mut self, sampled_image_infos: &mut per_frame_data::BindlessImageAllocator) {
         self.base_index = sampled_image_infos.current();
 
-        sampled_image_infos.push(self.tex1.image_view);
-        sampled_image_infos.push(self.tex2.image_view);
+        sampled_image_infos.push(self.tex1.view);
+        sampled_image_infos.push(self.tex2.view);
     }
 }
 
