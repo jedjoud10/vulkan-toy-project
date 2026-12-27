@@ -32,4 +32,8 @@ float4 taylorInvSqrt(float4 r) {
     return 1.79284291400159 - 0.85373472095314 * r;
 }
 
+float4 mod(float4 i, float x) {
+    return i % x;
+}
+
 #endif

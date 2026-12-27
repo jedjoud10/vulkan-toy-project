@@ -28,7 +28,7 @@
 // Insane = 10+
 // There is not really a reason to go any higher than 16,
 // detail may be limited by 32-Bit Floating-Point Precision
-#define octaves 5
+#define octaves 3
 
 // ##### Constants #####
 
@@ -42,7 +42,7 @@
 //#define time (float(frame)/60.0)
 
 // ##### Rendering #####
-
+[Differentiable]
 vec2 rotate(vec2 vec, float rot)
 {
     float s = sin(rot), c = cos(rot);
@@ -91,6 +91,7 @@ float rand()
 }
 
 // Fractal Brownian Motion Noise
+[Differentiable]
 float fbm(vec3 pos)
 {
     // Set-Up Variables
@@ -100,12 +101,13 @@ float fbm(vec3 pos)
     float t = 0.0;
 
     // Octaves
-    for(int i = 0; i < octaves; i++)
+    for(int i = 0; i < 4; i++)
     {
         t += atten;
-        value += noise(pos*scale, i)*atten;
-        scale *= 2.5;
-        atten *= 0.5;
+        // value += noise(pos*scale, i)*atten;
+        value += wrapper(pos * scale) * atten;
+        scale *= 3.5;
+        atten *= 0.3;
         pos = vec3(rotate(pos.xz, pi*0.25), pos.y).xzy;
     }
 
@@ -129,27 +131,14 @@ float sampleVolume(in vec3 pos)
 {
     float3 offset = float3(0, -200, 0);
     pos += offset;
-    pos *= 0.01;
+    pos *= 0.005;
     //pos = floor(pos*8.0)/8.0;
 
     if(abs(pos.y) > 0.45)
     {
         return 0.0;
     }
-
-    float t = max(fbm(pos)-0.5, 0.0)*2.0;
-    return min(max(t-(pos.y*pos.y*2.0), 0.0)*8.0, 4.0) * 0.5;
-}
-
-vec3 norm(vec3 p, float e)
-{
-    return vec3(
-
-               sampleVolume(p + vec3(e, 0., 0.)) - sampleVolume(p + vec3(-e, 0., 0.)),
-               sampleVolume(p + vec3(0., e, 0.)) - sampleVolume(p + vec3(0., -e, 0.)),
-               sampleVolume(p + vec3(0., 0., e)) - sampleVolume(p + vec3(0., 0., -e))
-
-                   ) / (2. * e);
+    return 8.0 * smoothstep(0.05, 0.7, (fbm(pos) - 0.1) - 2.0 * pos.y * pos.y) * 0.32;
 }
 
 vec3 skyColor(vec3 dir)
@@ -158,11 +147,11 @@ vec3 skyColor(vec3 dir)
 }
 
 
-#define stepSize 2.0
+#define stepSize 4.0
 #define shadowStepSize 2.0
 //#define stepSize max(t*t*0.005, 0.1)
-#define maxSteps 128
-#define maxDist 1000.0
+#define maxSteps 32
+#define maxDist 500.0
 #define shadowSteps 8
 
 // You can change the anisotropy to whatever
@@ -219,9 +208,19 @@ float4 radiance(vec3 ro, vec3 rd, uint2 id)
             lightEnergy += density*stepSize*transmittance*lightTransmittance;
             transmittance *= exp(-density * stepSize);
 
-            float3 normal = norm(pos, 50.);
+            // float3 normal = norm(pos, 50.);
+            
 
-            ambient += skyColor(normal);
+            DifferentialPair<float3> dp_b = diffPair(pos);
+            float3 dL_doutput;
+
+            bwd_diff(wrapper)(dp_b, 1);
+
+            float3 normal = dp_b.d;
+
+            if (length(normal) > 0.001) {
+                ambient += skyColor(normalize(normal));
+            }
             
             if(transmittance < 0.001)
             {
@@ -231,34 +230,6 @@ float4 radiance(vec3 ro, vec3 rd, uint2 id)
         t += stepSize;
     }
     float3 sun_colour = sun_colour(uniforms.sun.xyz);
-    vec3 color = lightEnergy * sun_colour * 10.0 * henyeygreenstein(rd, lightDir);
-    return float4(color + ambient*0.01, 1-transmittance);
+    vec3 color = lightEnergy * sun_colour * 20.0 * henyeygreenstein(rd, lightDir);
+    return float4(color + ambient * 0.04 * (1-transmittance), 1-transmittance);
 }
-
-/*
-// Render and Output the Frame
-void mainImage(out vec4 fragColor, in vec2 fragCoord)
-{
-    // Screen UV Coordinates
-    vec2 uv = 2.0*(gl_FragCoord.xy-0.5*resolution.xy)/max(resolution.x, resolution.y);
-
-    // Set-Up Variables
-    vec3 ro = vec3(vec2(0.0, 0.8)+(shake()*0.01), time*0.5);
-    //mat3 rotmat = mat3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
-    //vec3 rd = normalize(camfov*(uv.x*rotmat[0]+uv.y*rotmat[1])+rotmat[2]);
-    vec3 rd = normalize(vec3(camfov*uv, 1.0));
-
-    // Render the Frame
-    vec3 color = radiance(ro, rd);
-
-    // HDR Tonemapping
-    color = clamp(1.0-exp(-max(color, 0.0)*exposure), 0.0, 1.0);
-
-    //color = floor(color*8.0)/8.0;
-    //color = (color.r+color.g+color.b)/3.0 > 0.5 ? color*1.05 : color;
-    color = color+(hash13(vec3(gl_FragCoord.xy, frame))/64.0);
-
-    // Output the Rendered Frame
-    fragColor = vec4(color, 1.0);
-}
-*/
