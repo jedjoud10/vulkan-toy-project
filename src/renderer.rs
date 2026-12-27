@@ -241,7 +241,6 @@ impl InternalApp {
             sun: vek::Vec3::new(1f32, 0.3f32,0.5f32).normalized(),
             debug_type: 0,
 
-            // stats: query_pool_statistics::QueryPoolStatistics::new(),
             stats_tracker: statistics::StatisticsTracker::new(),
             
             args,
@@ -369,6 +368,7 @@ impl InternalApp {
             cmd,
             scratch_buffer,
             other_data,
+            query_pools,
             ..
         } = &mut per_frame_data;
 
@@ -469,12 +469,9 @@ impl InternalApp {
         device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
         device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
         scratch_buffer.begin_of_cmd_recording(queue_family_index, device, cmd);
+        query_pools.reset(&device, cmd);
 
         let cpu_cmd_record_start = Instant::now();
-        
-        // TODO: UNCOMMENT THESE ARE IMPORTANT!!!
-        // device.cmd_reset_query_pool(cmd, query_pool, 0, query_pool_statistics::NUM_TIMESTAMP_QUERIES as u32);
-        // device.cmd_reset_query_pool(cmd, pipeline_statistics_query_pool, 0, 1);
         
         device.cmd_fill_buffer(cmd, self.counters_of_various_types.buffer, 0, vk::WHOLE_SIZE, 0);
                         
@@ -518,6 +515,11 @@ impl InternalApp {
         // hi
 
         // self.stats.add_to_debug_text(&mut self. debug_text);
+        if let Some(queries_data) = query_pools.queries_data.as_ref() {
+            for region in queries_data.regions.iter() {
+                dbgtext_writeln!(&mut self.debug_text, "{} : {:.2}ms", region.debug_name, region.previous_delta_millis);
+            }
+        }
 
         dbgtext_writeln!(&mut self.debug_text, "pos: {:.2}", self.movement.position);
         dbgtext_writeln!(&mut self.debug_text, "debug type: {}", self.debug_type);
@@ -749,6 +751,7 @@ impl InternalApp {
         task_graph.add(ComputeTaskBuilder::new()
             .write(virtual_skybox_resource)
             .write(virtual_clouds_resource)
+            .debug_name("clouds & skybox")
             .set_function(|ctx, fif, virtualized, _| unsafe {
                 ctx.device.cmd_bind_pipeline(
                     fif.cmd,
@@ -845,6 +848,7 @@ impl InternalApp {
         task_graph.add(ComputeTaskBuilder::new()
             .read(virtual_skybox_resource)
             .write(virtual_ambient_skybox_resource)
+            .debug_name("skybox ambient blur")
             .set_function(|ctx, fif, virtualized, _| unsafe {
                 ctx.device.cmd_bind_pipeline(
                     fif.cmd,
@@ -875,6 +879,7 @@ impl InternalApp {
             .shader_read(virtual_skybox_resource)
             .attachment_write(virtual_rendered_image, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .attachment_write(virtual_depth_image, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
+            .debug_name("opaque pass")
             .set_function(move |ctx, fif, virtualized, user: &InternalApp| unsafe {
                 let viewport = vk::Viewport::default().height(size.y as f32).width(size.x as f32).x(0f32).y(0f32).min_depth(0f32).max_depth(1f32);
                 let render_area = vk::Rect2D::default().extent(vk::Extent2D::default().width(size.x).height(size.y));
@@ -1024,6 +1029,7 @@ impl InternalApp {
         let bloom_pass = ComputeTaskBuilder::new()
             .read(virtual_rendered_image)
             .write(virtual_rendered_bloom)
+            .debug_name("bloom pass")
             .set_function(move |ctx, fif, virtualized, _| unsafe {
 
                 let (bloom_image, _) = virtualized.get_image(virtual_rendered_bloom);
@@ -1169,6 +1175,7 @@ impl InternalApp {
             .read(virtual_rendered_bloom)
             .read(virtual_rendered_image)            
             .write(virtual_swapchain)
+            .debug_name("post-process pass")
             .set_function(move |ctx, fif, virtualized, _| unsafe {
                 let cmd = fif.cmd;
 

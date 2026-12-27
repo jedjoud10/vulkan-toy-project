@@ -534,7 +534,7 @@ impl InnerGraphicsContext {
         let frame_in_flight_index = *frame_count % (self.frames_in_flight.len() as u64);
         let frame_in_flight_index = frame_in_flight_index as usize;
 
-        let per_frame_data = self.frames_in_flight[frame_in_flight_index ].take().unwrap();
+        let mut per_frame_data = self.frames_in_flight[frame_in_flight_index ].take().unwrap();
         let present_complete_semaphore = per_frame_data.present_complete_semaphore.unwrap();
         let end_fence = per_frame_data.end_fence;
 
@@ -543,6 +543,7 @@ impl InnerGraphicsContext {
         if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
             log::error!("wait on fence err: {:?}", err);
         } else {
+            per_frame_data.query_pools.try_import_query_data(&self.device, self.timestamp_period);
             // self.stats.import_data(self.frame_count, &self.device, query_pool, self.timestamp_period);
         }
 
@@ -580,6 +581,7 @@ impl InnerGraphicsContext {
         }
 
         self.device.reset_fences(&[end_fence]).unwrap();
+        
         let render_finished_semaphore = render_finished_semaphores[acquired_swapchain_image_index];
 
         Some(SwapchainAcquireInfo {
@@ -643,14 +645,14 @@ impl InnerGraphicsContext {
         let frame_in_flight_index = *frame_count % (self.frames_in_flight.len() as u64);
         let frame_in_flight_index = frame_in_flight_index as usize;
 
-        let per_frame_data = self.frames_in_flight[frame_in_flight_index ].take().unwrap();
+        let mut per_frame_data = self.frames_in_flight[frame_in_flight_index ].take().unwrap();
         let end_fence = per_frame_data.end_fence;
 
         let pre_wait_for_fence = Instant::now();
         if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
             log::error!("wait on fence err: {:?}", err);
         } else {
-            // self.stats.import_data(self.frame_count, &self.device, query_pool, self.timestamp_period);
+            per_frame_data.query_pools.try_import_query_data(&self.device, self.timestamp_period);
         }
 
         let post_wait_for_fence = Instant::now();
@@ -670,7 +672,7 @@ impl InnerGraphicsContext {
             wait_fence_duration: post_wait_for_fence - pre_wait_for_fence,
         }
     }
-
+    
     pub unsafe fn present_no_swapchain(&mut self, info: FrameInFlightPresentInfo, frame_count: &mut u64) {
         let cmds = [info.per_frame_data.cmd];
         // let present_complete_semaphores = [info.per_frame_data.present_complete_semaphore.unwrap()];

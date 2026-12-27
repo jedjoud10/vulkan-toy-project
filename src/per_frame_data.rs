@@ -4,6 +4,9 @@ use lye::vk;
 use gpu_allocator::vulkan::Allocator;
 use crate::{buffer, others, query_pool_statistics};
 
+
+
+
 // TODO: how do we store? "readback callbacks" or simply readbacks for data stored in the per-frame-data?. We can store a list of <Box dyn FnOnce> but that might be inneficient
 // currently, this is stored using a type ID and a Box<dyn Any>
 // TODO: rename this, as `PerFrameData` is misleading. This is not tied to the frame or anything frame/swapchain/surface-related. It is just a ring-buffer, a way to upload/download data to/from the GPU while it executes previous commands
@@ -12,11 +15,10 @@ pub struct PerFrameData {
     pub main_descriptor_set: vk::DescriptorSet,
     pub end_fence: vk::Fence,
     pub cmd: vk::CommandBuffer,    
-    pub query_pool: vk::QueryPool,
-    pub pipeline_statistics_query_pool: vk::QueryPool,
+    pub query_pools: others::GpuQueryPools,
     pub scratch_buffer: buffer::ScratchBuffer,
     pub present_complete_semaphore: Option<vk::Semaphore>,
-    pub other_data: HashMap<TypeId, Box<dyn Any + Sync + Send + 'static>>
+    pub other_data: HashMap<TypeId, Box<dyn Any + Sync + Send + 'static>>,
 }
 
 impl PerFrameData {
@@ -56,21 +58,25 @@ impl PerFrameData {
             .unwrap()[0];
 
         
-        let query_pool = query_pool_statistics::create_query_pool(device);
-        let pipeline_statistics_query_pool = others::create_pipeline_stats_pool(device);
-
+        let query_pools = others::GpuQueryPools::new(device);
+        
         Self {
             present_complete_semaphore,
             end_fence,
             cmd,
             main_descriptor_set,
-            query_pool,
-            pipeline_statistics_query_pool,
+            query_pools,
             scratch_buffer: buffer::ScratchBuffer::new(device, allocator, debug_marker),
-            other_data: HashMap::new()
+            other_data: HashMap::new(),
         }
     }
-    
+
+    /*
+    pub unsafe fn reset_gpu_queries(&mut self, device: &lye::Device) {
+        others::reset_queries(device, self);
+    }
+    */
+
     pub unsafe fn destroy_everything(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut Allocator) {
         if let Some(sem) = self.present_complete_semaphore {
             device.destroy_semaphore(sem, None);
@@ -82,8 +88,8 @@ impl PerFrameData {
         device.free_command_buffers(cmd_pool, &[self.cmd]);
         log::info!("destroyed cmd buffer frame data");          
 
-        device.destroy_query_pool(self.query_pool, None);
-        device.destroy_query_pool(self.pipeline_statistics_query_pool, None);
+        // device.destroy_query_pool(self.query_pool, None);
+        // device.destroy_query_pool(self.pipeline_statistics_query_pool, None);
         log::info!("destroyed query pools frame data");
 
         self.scratch_buffer.destroy(device, allocator);

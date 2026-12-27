@@ -1,7 +1,7 @@
 use std::fmt::Write;
 use lye::vk;
 
-
+/*
 pub const NUM_TIMESTAMP_QUERIES: usize = 6;
 pub const BUFFER_SIZE: usize = 8;
 
@@ -105,14 +105,4 @@ impl QueryPoolStatistics {
         self.regions[4].get_average_in_ms()
     }
 }
-
-pub unsafe fn create_query_pool(
-    device: &lye::Device
-) -> vk::QueryPool {
-    let create_info = vk::QueryPoolCreateInfo::default()
-        .query_type(vk::QueryType::TIMESTAMP)
-        .query_count(NUM_TIMESTAMP_QUERIES as u32);
-    let query = device.create_query_pool(&create_info, None).unwrap();
-    device.reset_query_pool(query, 0, NUM_TIMESTAMP_QUERIES as u32);
-    query
-}
+*/
