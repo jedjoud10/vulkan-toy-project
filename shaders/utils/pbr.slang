@@ -175,7 +175,7 @@ float3 get_sun_shadow(float3 world, float3 normal, float3 sun) {
 	float3 randomized_sun_direction = normalize(sun + GetRandomSphereDir() * 0.02);
 
     // let clouds_shadow = 1-clouds(randomized_sun_direction, world).a;
-    // let clouds_shadow = 1 - radiance(world, sun, 0).w;
+    // let clouds_shadow = 1 - radiance2(world, sun).w;
     let clouds_shadow = 1;
     if (clouds_shadow == 0) {
 		return 0.0;

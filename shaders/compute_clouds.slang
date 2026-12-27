@@ -34,34 +34,6 @@ float accumulate_density_towards_light(float3 pos) {
     return accum_density;
 }
 
-struct RayBoxHit {
-    float near;
-    float far;
-}
-
-Optional<RayBoxHit> ray_box_intersection2(
-    float3 inv_dir,
-    int8_t3 dir_sign,
-    float3 ray_pos,
-    float3 aabb_min,
-    float3 aabb_max,
-) {
-    float3 t1 = (aabb_min - ray_pos) * inv_dir * dir_sign;
-    float3 t2 = (aabb_max - ray_pos) * inv_dir * dir_sign;
-
-    float3 k1 = min(t1, t2);
-    float3 k2 = max(t1, t2);
-
-    float tmin = max3(k1.x, k1.y, k1.z);
-    float tmax = min3(k2.x, k2.y, k2.z);
-
-    if (max(tmin, 0) <= tmax) {
-        return RayBoxHit(max(tmin, 0), tmax);
-    } else {
-        return none;
-    }
-}
-
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void main(uint3 id: SV_DispatchThreadID) {
@@ -82,13 +54,8 @@ void main(uint3 id: SV_DispatchThreadID) {
     float3 inv_dir = 1.0 / abs(ray_dir);
     int8_t3 dir_sign = (int8_t3)sign(ray_dir);
 
-    float4 colour = 0;
-    if (let hit = ray_box_intersection2(inv_dir, dir_sign, ray_pos, float3(-5000, 200, -5000), float3(5000, 400, 5000))) {
-        colour = radiance(ray_pos + hit.near * ray_dir, ray_dir, id.xy);
-        // colour = 1;
-    }
-    
+    rand_cloud_id_seed = id.xy;
 
-    // clouds_image.Store(id.xy, saturate(0));
+    float4 colour = radiance2(ray_pos, ray_dir);
     clouds_image.Store(id.xy, saturate(colour));
 }

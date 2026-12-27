@@ -150,7 +150,7 @@ vec3 skyColor(vec3 dir)
 #define stepSize 4.0
 #define shadowStepSize 2.0
 //#define stepSize max(t*t*0.005, 0.1)
-#define maxSteps 32
+#define maxSteps 128
 #define maxDist 500.0
 #define shadowSteps 8
 
@@ -232,4 +232,46 @@ float4 radiance(vec3 ro, vec3 rd, uint2 id)
     float3 sun_colour = sun_colour(uniforms.sun.xyz);
     vec3 color = lightEnergy * sun_colour * 20.0 * henyeygreenstein(rd, lightDir);
     return float4(color + ambient * 0.04 * (1-transmittance), 1-transmittance);
+}
+
+struct RayBoxHit {
+    float near;
+    float far;
+}
+
+Optional<RayBoxHit> ray_box_intersection2(
+    float3 inv_dir,
+    int8_t3 dir_sign,
+    float3 ray_pos,
+    float3 aabb_min,
+    float3 aabb_max,
+) {
+    float3 t1 = (aabb_min - ray_pos) * inv_dir * dir_sign;
+    float3 t2 = (aabb_max - ray_pos) * inv_dir * dir_sign;
+
+    float3 k1 = min(t1, t2);
+    float3 k2 = max(t1, t2);
+
+    float tmin = max3(k1.x, k1.y, k1.z);
+    float tmax = min3(k2.x, k2.y, k2.z);
+
+    if (max(tmin, 0) <= tmax) {
+        return RayBoxHit(max(tmin, 0), tmax);
+    } else {
+        return none;
+    }
+}
+
+static uint2 rand_cloud_id_seed;  
+
+float4 radiance2(float3 ray_pos, float3 ray_dir) {
+
+    float3 inv_dir = 1.0 / abs(ray_dir);
+    int8_t3 dir_sign = (int8_t3)sign(ray_dir);
+    if (let hit = ray_box_intersection2(inv_dir, dir_sign, ray_pos, float3(-5000, 200, -5000), float3(5000, 400, 5000))) {
+        return radiance(ray_pos + hit.near * ray_dir, ray_dir, rand_cloud_id_seed);
+        // colour = 1;
+    }
+
+    return 0.0;
 }
