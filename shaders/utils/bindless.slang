@@ -53,6 +53,7 @@ const static uint AMBIENT_SKYBOX_STORAGE_IMAGE_IDX = 3;
 const static uint CLOUDS_STORAGE_IMAGE_IDX = 4;
 const static uint VOXEL_DENSITY_STORAGE_IMAGE_IDX = 5;
 const static uint FULLSCREEN_CLOUDS_STORAGE_IMAGE_IDX = 6;
+const static uint BAKED_CLOUDS_STORAGE_IMAGE_IDX = 7;
 
 const static uint SDF_TEXTURE_STORAGE_IMAGE_IDX = 5;
 const static uint SDF_TEXTURE2_STORAGE_IMAGE_IDX = 6;
@@ -82,6 +83,7 @@ const static uint SKYBOX_SAMPLER_IMAGE_IDX = 0;
 const static uint AMBIENT_SKYBOX_SAMPLER_IMAGE_IDX = 1;
 const static uint CLOUDS_SAMPLER_IMAGE_IDX = 2;
 const static uint FULLSCREEN_CLOUDS_SAMPLED_IMAGE_IDX = 3;
+const static uint BAKED_CLOUDS_SAMPLED_IMAGE_IDX = 4;
 
 const static uint SDF_TEXTURE_SAMPLED_IMAGE_IDX = 4;
 const static uint SDF_TEXTURE2_SAMPLED_IMAGE_IDX = 5;

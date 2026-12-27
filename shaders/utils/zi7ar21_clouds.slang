@@ -1,6 +1,8 @@
 #include "utils/bindless.slang"
 #include "utils/glsl.slang"
 #include "utils/sky.slang"
+#include "utils/noises.slang"
+
 
 // ####### Real-Time Volumetric Clouds #######
 // Made by Jacob Bingham (Zi7ar21) on June 26th, 2021
@@ -49,47 +51,6 @@ vec2 rotate(vec2 vec, float rot)
     return vec2(vec.x*c-vec.y*s, vec.x*s+vec.y*c);
 }
 
-// Hash44 Hash without Sine by Dave_Hoskins: https://www.shadertoy.com/view/4djSRW
-float hash(vec3 pos, float t)
-{
-    vec4 p4 = vec4(pos, t);
-
-    p4  = fract(vec4(0.1031, 0.1030, 0.0973, 0.1099)*p4);
-    p4 += dot(p4, p4.wzxy+33.33);
-    return fract((p4.wxyz+p4.yzzw)*p4.zywx).x;
-}
-
-// Value Noise (from Hash)
-float noise(vec3 pos, int octave)
-{
-    //
-    float t = float(octave);
-
-    //
-    vec3 f = fract(pos);
-    pos = floor(pos);
-
-    // Sample the Hash
-    float t0 = hash(vec3(0.0, 0.0, 0.0)+pos, t);
-    float t1 = hash(vec3(1.0, 0.0, 0.0)+pos, t);
-    float t2 = hash(vec3(0.0, 1.0, 0.0)+pos, t);
-    float t3 = hash(vec3(1.0, 1.0, 0.0)+pos, t);
-    float t4 = hash(vec3(0.0, 0.0, 1.0)+pos, t);
-    float t5 = hash(vec3(1.0, 0.0, 1.0)+pos, t);
-    float t6 = hash(vec3(0.0, 1.0, 1.0)+pos, t);
-    float t7 = hash(vec3(1.0, 1.0, 1.0)+pos, t);
-
-    // Return Interpolated Result (Bilinear)
-    return lerp(lerp(lerp(t0, t1, f.x), lerp(t2, t3, f.x), f.y), lerp(lerp(t4, t5, f.x), lerp(t6, t7, f.x), f.y), f.z);
-}
-
-// https://www.shadertoy.com/view/4djSRW
-float rand()
-{
-    // TODO
-    return 0;
-}
-
 // Fractal Brownian Motion Noise
 [Differentiable]
 float fbm(vec3 pos)
@@ -115,22 +76,49 @@ float fbm(vec3 pos)
     return value/t;
 }
 
-// Dot Product
-// length(x) is the same as sqrt(dot(x)) so we can use this in some places to cut down on the number of times
-// we use the expensive sqrt() function by just using dot() (dotp() is so we don't have to put the input 2 times)
-float dotp(vec3 vec)
+
+float4 fbm2(vec3 pos)
 {
-    //return vec.x*vec.x+vec.y*vec.y+vec.z*vec.z;
-    // Using dot() may either make no performance difference or actually increase performance
-    // (if modern GPU's have a hardware dot() function)
-    return dot(vec, vec);
+    let sampler = samplers[LINEAR_UNCAMPLED_SAMPLER_IDX];
+    // Set-Up Variables
+    float4 value = 0.0;
+    float scale = 1.0;
+    float atten = 0.5;
+    float t = 0.0;
+
+    // Octaves
+    for (int i = 0; i < 2; i++)
+    {
+        t += atten;
+
+        float4 c = sampled_images_3d[BAKED_CLOUDS_SAMPLED_IMAGE_IDX].Sample(sampler, pos * scale);
+
+        // value += noise(pos*scale, i)*atten;
+        value += c.x * atten;
+        scale *= 3.5;
+        atten *= 0.3;
+
+
+        pos = vec3(rotate(pos.xz, pi * 0.25), pos.y).xzy;
+    }
+
+    // Return Final Value
+    return value / t;
 }
 
-//
-float sampleVolume(in vec3 pos)
-{
-    float3 offset = float3(0, -200, 0);
+float4 sampleVolumeAndGrad(in vec3 pos) {
+    float3 offset = float3(0, -300, 0);
     pos += offset;
+    pos *= 0.0005;
+
+    // let sampler = samplers[LINEAR_UNCAMPLED_SAMPLER_IDX];
+    // float4 c = sampled_images_3d[BAKED_CLOUDS_SAMPLED_IMAGE_IDX].Sample(sampler, pos);
+    // float k = c.x;
+    float4 kgrad = fbm2(pos);
+
+    float k = kgrad.x;
+
+    /*
     pos *= 0.005;
     //pos = floor(pos*8.0)/8.0;
 
@@ -138,32 +126,41 @@ float sampleVolume(in vec3 pos)
     {
         return 0.0;
     }
-    return 8.0 * smoothstep(0.05, 0.7, (fbm(pos) - 0.1) - 2.0 * pos.y * pos.y) * 0.32;
+    */
+
+    float density = smoothstep(0.2, 1.2, k-0.2);
+    // float density = k * (1 - abs(pos.y+100));
+    // float density = 8.0 * smoothstep(0.2, 0.8, (k)-8.0 * pos.y * pos.y) * 0.32;
+    float3 normal = normalize(kgrad.yzw);
+
+    return float4(density, normal);
 }
 
-vec3 skyColor(vec3 dir)
-{
+float sampleVolume(in vec3 pos) {
+    return sampleVolumeAndGrad(pos).x;
+}
+
+vec3 skyColor(vec3 dir) {
     return sky(uniforms.sun.xyz, dir, 0, false, false);
 }
 
 
-#define stepSize 4.0
-#define shadowStepSize 2.0
+#define stepSize 8.0
+#define shadowStepSize 4.0
 //#define stepSize max(t*t*0.005, 0.1)
-#define maxSteps 128
-#define maxDist 500.0
+#define maxSteps 256
+#define maxDist 5000.0
 #define shadowSteps 8
 
 // You can change the anisotropy to whatever
 #define anisotropy 0.2
 
 // Henyey-Greenstein Scattering Function
-float henyeygreenstein(vec3 rd, vec3 lightDirection)
-{
-    float theta = dot(rd, lightDirection);
+float henyeygreenstein(vec3 rd, vec3 lightDirection) {
+    float cos_theta = dot(rd, lightDirection); // TODO: not supposed to be called theta!!!
     const float x = 1.0/(4.0*pi);
     float g = anisotropy;
-    return x*((1.0-(g*g))/pow(((1.0+(g*g))-((2.0*g)*cos(theta))), 1.5));
+    return x*((1.0-(g*g))/pow(((1.0+(g*g))-((2.0*g)*cos_theta)), 1.5));
 }
 
 //
@@ -174,13 +171,22 @@ float3 getLight(vec3 pos)
     // const vec3 lightDirection = lightDir;
     //  vec3 lightDirection = lightDir;
     float3 lightDirection = uniforms.sun.xyz;
-    float totalDensity = 0.0;
+    float transmittance = 1.0;
     for(int i = 0; i < shadowSteps; i++)
     {
-        totalDensity += max(sampleVolume(pos+lightDirection*t)*shadowStepSize, 0.0);
+        float density = max(sampleVolume(pos + lightDirection * t) * shadowStepSize, 0.0);
+        transmittance *= exp(-density * shadowSteps);
+
+        /*
+        if (transmittance < 0.01) {
+            break;
+        }
+        */
+
         t += shadowStepSize;
+
     }
-    float transmittance = exp(-totalDensity);
+    // float transmittance = exp(-totalDensity);
     // return transmittance * sky(lightDirection, lightDirection, pos, false, false);
     return transmittance;
 }
@@ -193,24 +199,22 @@ float4 radiance(vec3 ro, vec3 rd, uint2 id)
     float3 lightDir = uniforms.sun.xyz;
     vec3 lightEnergy = vec3(0.0);
     float3 ambient = 0.0;
-    for(int i = 0; i < maxSteps; i++)
-    {
+    for(int i = 0; i < maxSteps; i++) {
         float3 pos = ro + rd * t;
 
-        if(t > maxDist)
-        {
+        if(t > maxDist) {
             break;
         }
-        float density = sampleVolume(pos);
-        if(density > 0.0)
-        {
+
+        float4 density_and_normals = sampleVolumeAndGrad(pos);
+        if (density_and_normals.x > 0.0) {
             float3 lightTransmittance = getLight(pos);
-            lightEnergy += density*stepSize*transmittance*lightTransmittance;
-            transmittance *= exp(-density * stepSize);
+            lightEnergy += density_and_normals.x * stepSize * transmittance * lightTransmittance;
+            transmittance *= exp(-density_and_normals.x * stepSize);
 
-            // float3 normal = norm(pos, 50.);
-            
+            float3 normal = density_and_normals.yzw;
 
+            /*
             DifferentialPair<float3> dp_b = diffPair(pos);
             float3 dL_doutput;
 
@@ -219,19 +223,21 @@ float4 radiance(vec3 ro, vec3 rd, uint2 id)
             float3 normal = dp_b.d;
 
             if (length(normal) > 0.001) {
-                ambient += skyColor(normalize(normal));
-            }
+                }
+                */
+            ambient += density_and_normals.x * stepSize * transmittance * skyColor(normalize(normal));
             
-            if(transmittance < 0.001)
-            {
+            if(transmittance < 0.001) {
                 break;
             }
         }
+
         t += stepSize;
     }
     float3 sun_colour = sun_colour(uniforms.sun.xyz);
     vec3 color = lightEnergy * sun_colour * 20.0 * henyeygreenstein(rd, lightDir);
-    return float4(color + ambient * 0.04 * (1-transmittance), 1-transmittance);
+    return float4(color + ambient * 0.5, 1-transmittance);
+    // return color;
 }
 
 struct RayBoxHit {

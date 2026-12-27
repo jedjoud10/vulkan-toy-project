@@ -17,7 +17,7 @@ impl Samplers {
             .address_mode_u(vk::SamplerAddressMode::REPEAT)
             .address_mode_v(vk::SamplerAddressMode::REPEAT)
             .address_mode_w(vk::SamplerAddressMode::REPEAT)
-            .min_filter(vk::Filter::CUBIC_IMG)
+            .min_filter(vk::Filter::LINEAR)
             .mag_filter(vk::Filter::LINEAR)
             .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
             .mip_lod_bias(MIP_LOD_BIAS)

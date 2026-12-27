@@ -3,6 +3,7 @@ use gpu_allocator::vulkan::Allocation;
 
 use crate::{context::GraphicsContext, debug::DebugMarker, texture::Texture};
 
+pub const CLOUDS_IMAGE_DOWNSCALE_FACTOR: u32 = 4;
 
 pub struct RenderTargetsData {    
     pub rendered_image: Texture,
@@ -31,7 +32,7 @@ impl RenderTargetsData {
         log::debug!("recreate images & descriptor set stuff for per-frame-data...");
 
         let rendered_image_format = vk::Format::R16G16B16A16_SFLOAT;
-        let rendered_image = crate::texture::create_render_target(
+        let rendered_image = create_render_target(
             ctx,
             rendered_image_format,
             extent,
@@ -43,12 +44,12 @@ impl RenderTargetsData {
             vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED
         );
 
-        let clouds = crate::texture::create_render_target(
+        let clouds = create_render_target(
             ctx,
             rendered_image_format,
             vk::Extent2D {
-                width: extent.width / 4,
-                height: extent.height / 4,
+                width: extent.width / CLOUDS_IMAGE_DOWNSCALE_FACTOR,
+                height: extent.height / CLOUDS_IMAGE_DOWNSCALE_FACTOR,
             },
             scaling_factor,
             "Clouds Render Target",
@@ -59,7 +60,7 @@ impl RenderTargetsData {
         );
 
         let depth_image_format = vk::Format::D32_SFLOAT;
-        let rendered_depth = crate::texture::create_render_target(
+        let rendered_depth = create_render_target(
             ctx,
             depth_image_format,
             extent,
@@ -74,7 +75,7 @@ impl RenderTargetsData {
         let scaled = vek::Vec2::new(extent.width, extent.height) / scaling_factor;
         let bloom_mip_levels = scaled.map(|x| u32::ilog2(x)).reduce_min() - 2;
 
-        let bloom_image = crate::texture::create_render_target(
+        let bloom_image = create_render_target(
             ctx,
             rendered_image_format,
             extent,
@@ -99,4 +100,23 @@ impl RenderTargetsData {
         self.rendered_image.destroy(device, allocator);
         self.clouds_image.destroy(device, allocator);
     }
+}
+
+
+pub unsafe fn create_render_target(
+    ctx: &GraphicsContext,
+    format: vk::Format,
+    extent: vk::Extent2D,
+    scaling_factor: u32,
+    name: &str,
+    mip_levels: Option<u32>,
+    generate_mip_views: bool,
+    aspect: vk::ImageAspectFlags,
+    usage: vk::ImageUsageFlags,
+) -> Texture {
+    crate::texture::create_texture2(ctx, format, vk::Extent3D {
+        width: extent.width / scaling_factor,
+        height: extent.height / scaling_factor,
+        depth: 1,
+    }, name, vk::ImageType::TYPE_2D, mip_levels, None, generate_mip_views, aspect, usage, vk::ImageCreateFlags::empty())
 }

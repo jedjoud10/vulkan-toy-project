@@ -760,7 +760,7 @@ impl<U> CompiledTaskGraph<U> {
                     for (virtual_resource, barrier) in barriers {
                         match virtual_resource {
                             VirtualResource::Buffer(virtual_buffer) => {
-                                let vk_buffer = buffers[&virtual_buffer];
+                                let vk_buffer = *buffers.get(&virtual_buffer).expect(&format!("{} virtual buffer is missing", virtual_buffer.0));
                             
                                 let buffer_barrier = lye::vk::BufferMemoryBarrier2::<'static>::default()
                                     .buffer(vk_buffer)
@@ -775,7 +775,7 @@ impl<U> CompiledTaskGraph<U> {
                                 buffer_barriers.push(buffer_barrier);
                             },
                             VirtualResource::Image(virtual_image) => {
-                                let PhysicalImage { image, subresource_range, .. } = images[&virtual_image];
+                                let PhysicalImage { image, subresource_range, .. } = *images.get(&virtual_image).expect(&format!("{} virtual image is missing", virtual_image.0));
 
                                 let old_layout = barrier.src_image_layout.unwrap();
                                 let new_layout = barrier.dst_image_layout.unwrap();

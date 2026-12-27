@@ -1,41 +1,11 @@
 #language slang 2026
 #include "utils/bindless.slang"
 #include "utils/sky.slang"
-// #include "utils/noises.slang"
 #include "utils/noises.slang"
 #include "utils/zi7ar21_clouds.slang"
 
-float cloud_density(float3 p) {
-    // return snoise(p * 0.001) + snoise(p * 0.05) * 0.05;
-    // return snoise(p * 0.001);
-}
-
-float3 get_normal(float3 p) {
-    float eps = 0.01;
-    float x = cloud_density(p - float3(eps, 0, 0)).x;
-    float y = cloud_density(p - float3(0, eps, 0)).x;
-    float z = cloud_density(p - float3(0, 0, eps)).x;
-    float b = cloud_density(p).x;
-    return normalize(float3(b - x, b - y, b - z) / eps);
-}
-
-float accumulate_density_towards_light(float3 pos) {
-    float accum_density = 0;
-    for (int i = 0; i < 64; i++) {
-        pos += uniforms.sun.xyz * 10;
-
-        float density = cloud_density(pos);
-        float height_factor = 1 - saturate(abs(pos.y - 220) / 200);
-
-        density *= height_factor;
-        accum_density += max(density, 0);
-    }
-
-    return accum_density;
-}
-
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(4, 4, 1)]
 void main(uint3 id: SV_DispatchThreadID) {
     let clouds_image = storage_images[FULLSCREEN_CLOUDS_STORAGE_IMAGE_IDX];
 
@@ -58,4 +28,32 @@ void main(uint3 id: SV_DispatchThreadID) {
 
     float4 colour = radiance2(ray_pos, ray_dir);
     clouds_image.Store(id.xy, saturate(colour));
+}
+
+[Differentiable]
+float volume(float3 p) {
+    return wrapper(p);
+}
+
+[shader("compute")]
+[numthreads(4, 4, 4)]
+void bake(uint3 id: SV_DispatchThreadID) {
+    let clouds_image = storage_images_3d[BAKED_CLOUDS_STORAGE_IMAGE_IDX];
+
+    float3 pos = float3(id.xyz) * 0.03;
+    float v = volume(pos);
+    
+    // v = 8.0 * smoothstep(0.05, 0.7, (v - 0.1) - 2.0 * pos.y * pos.y) * 0.032;
+    // float v = sin(id.x * 0.2)*10;
+
+    DifferentialPair<float3> dp_b = diffPair(pos);
+    float3 dL_doutput;
+
+    bwd_diff(volume)(dp_b, 1);
+
+    float3 normal = dp_b.d;
+
+    float4 c = float4(v, normal);
+
+    clouds_image.Store(id, c);
 }

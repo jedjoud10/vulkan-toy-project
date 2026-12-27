@@ -392,6 +392,7 @@ impl InternalApp {
         storage_images_allocator.push(self.skybox.clouds_image_view);
         storage_images_allocator.push(chunk_generation.readback_voxel_image.image_view);
         storage_images_allocator.push(self.render_targets.clouds_image.view);
+        storage_images_allocator.push(self.skybox.baked_clouds_image.view);
         
                 
         // add bloom storage image views
@@ -410,6 +411,8 @@ impl InternalApp {
         sampled_images_allocator.push(self.skybox.ambient_skybox_image_view);
         sampled_images_allocator.push(self.skybox.clouds_image_view);
         sampled_images_allocator.push(self.render_targets.clouds_image.view);
+        sampled_images_allocator.push(self.skybox.baked_clouds_image.view);
+        
         let rendered_image_sampler_index = sampled_images_allocator.push(self.render_targets.rendered_image.view);
         
         // add bloom sampled image views
@@ -736,7 +739,9 @@ impl InternalApp {
 
         let virtual_rendered_image = VirtualImage("rendered");
         let virtual_rendered_bloom = VirtualImage("bloom");
-        let virtual_clouds_image = VirtualImage("clouds");
+        let virtual_clouds_render_target = VirtualImage("clouds-render-target");
+        let virtual_baked_clouds_image = VirtualImage("baked-clouds");
+        
         let virtual_depth_image = VirtualImage("depth");
 
         let virtual_swapchain = VirtualImage("swapchain");
@@ -767,15 +772,57 @@ impl InternalApp {
 
         
         task_graph.add(ComputeTaskBuilder::new()
-            .write(virtual_clouds_image)
+            .write(virtual_clouds_render_target)
             .set_function(move |ctx, fif, virtualized, _| unsafe {
                 ctx.device.cmd_bind_pipeline(
                     fif.cmd,
                     vk::PipelineBindPoint::COMPUTE,
                     ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["main"],
                 );
+
+                let factor = crate::render_targets_data::CLOUDS_IMAGE_DOWNSCALE_FACTOR;
+                let group_size = 4;
             
-                ctx.device.cmd_dispatch(fif.cmd, (size.x / 4).div_ceil(8), (size.y / 4).div_ceil(8), 1);
+                ctx.device.cmd_dispatch(fif.cmd, (size.x / factor).div_ceil(group_size), (size.y / 4).div_ceil(group_size), 1);
+            
+            })
+            .dispatch()
+        );
+        
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(virtual_baked_clouds_image)
+            .set_function(move |ctx, fif, virtualized, _| unsafe {
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["bake"],
+                );
+
+                ctx.device.cmd_dispatch(
+                    fif.cmd,
+                    crate::skybox::BAKED_CLOUDS_RESOLUTION.div_ceil(4),
+                    crate::skybox::BAKED_CLOUDS_RESOLUTION.div_ceil(4),
+                    crate::skybox::BAKED_CLOUDS_RESOLUTION.div_ceil(4)
+                );
+            
+            })
+            .dispatch()
+        );
+        
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(virtual_clouds_render_target)
+            .read(virtual_baked_clouds_image)
+            .set_function(move |ctx, fif, virtualized, _| unsafe {
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["main"],
+                );
+
+                let factor = crate::render_targets_data::CLOUDS_IMAGE_DOWNSCALE_FACTOR;
+                let group_size = 4;
+            
+                ctx.device.cmd_dispatch(fif.cmd, (size.x / factor).div_ceil(group_size), (size.y / 4).div_ceil(group_size), 1);
             
             })
             .dispatch()
@@ -959,7 +1006,7 @@ impl InternalApp {
         
         task_graph.add(ComputeTaskBuilder::new()
             .read(virtual_rendered_image)
-            .read(virtual_clouds_image)
+            .read(virtual_clouds_render_target)
             .write(virtual_rendered_image)
             .set_function(move |ctx, fif, virtualized, _| unsafe {
                 ctx.device.cmd_bind_pipeline(
@@ -968,7 +1015,7 @@ impl InternalApp {
                     ctx.compute_pipelines[COMPUTE_POST_PROCESS][COMPOSITING_ENTRY_POINT]
                 );
 
-                ctx.device.cmd_dispatch(fif.cmd, size.x.div_ceil(8), size.y.div_ceil(8), 6);
+                ctx.device.cmd_dispatch(fif.cmd, size.x.div_ceil(8), size.y.div_ceil(8), 1);
             })
             .dispatch()
         );
@@ -1156,11 +1203,13 @@ impl InternalApp {
 
         let virtual_buffers = HashMap::new();
         let mut virtual_images = HashMap::<VirtualImage, crate::task_graph::PhysicalImage>::new();
-        virtual_images.insert(virtual_clouds_resource, crate::task_graph::PhysicalImage { image: self.skybox.clouds_image, subresource_range: clouds_subresource_range, image_view: self.skybox.clouds_image_view });
-        virtual_images.insert(virtual_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.skybox_image, subresource_range: skybox_subresource_range, image_view: self.skybox.skybox_image_view });
-        virtual_images.insert(virtual_ambient_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.ambient_skybox_image, subresource_range: skybox_subresource_range, image_view: self.skybox.ambient_skybox_image_view });
+        virtual_images.insert(virtual_baked_clouds_image, self.skybox.baked_clouds_image.to_physical_image());
+        virtual_images.insert(virtual_clouds_resource, crate::task_graph::PhysicalImage { image: self.skybox.clouds_image.image, subresource_range: clouds_subresource_range, image_view: self.skybox.clouds_image_view });
+        virtual_images.insert(virtual_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.skybox_image.image, subresource_range: skybox_subresource_range, image_view: self.skybox.skybox_image_view });
+        virtual_images.insert(virtual_ambient_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.ambient_skybox_image.image, subresource_range: skybox_subresource_range, image_view: self.skybox.ambient_skybox_image_view });
         
         virtual_images.insert(virtual_rendered_image, self.render_targets.rendered_image.to_physical_image());
+        virtual_images.insert(virtual_clouds_render_target, self.render_targets.clouds_image.to_physical_image());
         virtual_images.insert(virtual_depth_image, self.render_targets.rendered_depth.to_physical_image());
         
         virtual_images.insert(virtual_rendered_bloom, self.render_targets.bloom_image.to_physical_image());
@@ -1312,7 +1361,7 @@ pub fn create_pipeline_create_settings(
         file_name_without_extension: RASTERIZED_MS_GENERATED_GRASS_SPV,
     }, pipeline::PipelineCreateSettings {
         pipeline_debug_name: "clouds fullscreen",
-        wtf_kind_of_pipeline_is_this: pipeline::PipelineCreateType::Compute { entry_points: &["main"] },
+        wtf_kind_of_pipeline_is_this: pipeline::PipelineCreateType::Compute { entry_points: &["main", "bake"] },
         spec_constants: Some(spec_constants.clone()),
         file_name_without_extension: COMPUTE_FULLSCREEN_CLOUDS,
     }];
