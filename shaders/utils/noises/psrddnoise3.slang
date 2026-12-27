@@ -303,14 +303,14 @@ float psrddnoise(vec3 x, vec3 period, float alpha, out vec3 gradient,
   return 39.5 * n;
 }
 
-float wrapper(float3 p) {
+float psrddnoise_wrapper(float3 p) {
   float3 grad = 0;
   float3 dg = 0;
   float3 dg2 = 0;
   return psrddnoise(p, 289, 0, grad, dg, dg2);
 }
 
-[BackwardDerivativeOf(wrapper)]
+[BackwardDerivativeOf(psrddnoise_wrapper)]
 void bwd_wrapper(inout DifferentialPair<float3> p_pair, float dOut) {
   float3 grad = 0;
   float3 dg = 0;

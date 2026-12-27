@@ -31,8 +31,8 @@ void main(uint3 id: SV_DispatchThreadID) {
 }
 
 [Differentiable]
-float volume(float3 p) {
-    return wrapper(p);
+float baked_volume(float3 p) {
+    return psrddnoise_wrapper(p);
 }
 
 [shader("compute")]
@@ -40,19 +40,13 @@ float volume(float3 p) {
 void bake(uint3 id: SV_DispatchThreadID) {
     let clouds_image = storage_images_3d[BAKED_CLOUDS_STORAGE_IMAGE_IDX];
 
-    float3 pos = float3(id.xyz) * 0.03;
-    float v = volume(pos);
-    
-    // v = 8.0 * smoothstep(0.05, 0.7, (v - 0.1) - 2.0 * pos.y * pos.y) * 0.032;
-    // float v = sin(id.x * 0.2)*10;
+    float3 pos = float3(id.xyz) * 0.1;
+    float v = baked_volume(pos);
 
     DifferentialPair<float3> dp_b = diffPair(pos);
     float3 dL_doutput;
-
-    bwd_diff(volume)(dp_b, 1);
-
+    bwd_diff(baked_volume)(dp_b, 1);
     float3 normal = dp_b.d;
-
     float4 c = float4(v, normal);
 
     clouds_image.Store(id, c);

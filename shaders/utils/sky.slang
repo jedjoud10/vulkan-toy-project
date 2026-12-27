@@ -197,6 +197,8 @@ float3 sun_colour(float3 light) {
 
 // the sky colour is a mix of SkyTheDragon's realtistic sky and thenuclearwolf's starnight implementation
 float3 sky(float3 sun_dir, float3 ray_dir, float3 ray_pos, bool extraLightEnabled = true, bool clouds_enabled = false) {
+    // return lerp(float3(1, 0, 0), float3(0, 0, 1), ray_dir.y * 0.5 + 0.5);
+
     float sunHeight = sun_dir.y;
     float dayTime = smoothstep(-0.1, 0.1, sunHeight);
     float duskDawn = smoothstep(-0.3, 0.3, sunHeight) * (1.0 - dayTime);
