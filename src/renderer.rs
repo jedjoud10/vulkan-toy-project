@@ -510,8 +510,11 @@ impl InternalApp {
 
         // self.stats.add_to_debug_text(&mut self. debug_text);
         if let Some(queries_data) = query_pools.queries_data.as_ref() {
-            for region in queries_data.regions.iter() {
-                dbgtext_writeln!(&mut self.debug_text, "{} : {:.2}ms", region.debug_name, region.previous_delta_millis);
+            let mut sorted_by_task_index = queries_data.regions.iter().collect::<Vec<(&String, &crate::query_pools::Region)>>();
+            sorted_by_task_index.sort_by_cached_key(|(_, r)| r.start_query_index);
+            
+            for (debug_name, region) in sorted_by_task_index.iter() {
+                dbgtext_writeln!(&mut self.debug_text, "{} : {:.2}ms", debug_name, region.get_average_in_ms());
             }
         }
 

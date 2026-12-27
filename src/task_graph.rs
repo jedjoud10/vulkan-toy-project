@@ -767,7 +767,7 @@ impl<U> CompiledTaskGraph<U> {
             images: images.clone()
         };
 
-        let mut regions = Vec::<crate::others::Region>::new();
+        let mut used = HashSet::<String>::new();
 
         for pass in self.passes {
             match pass {
@@ -792,11 +792,12 @@ impl<U> CompiledTaskGraph<U> {
                     }
 
                     task_debug_names.sort();
-                    regions.push(crate::others::Region {
-                        debug_name: task_debug_names.join(" - "),
-                        previous_delta_millis: 0f64,
-                    });
-
+                    let combined_debug_name = task_debug_names.join(" - ");
+                    used.insert(combined_debug_name.clone());
+                    
+                    let regions = fif.query_pools.queries_data.get_or_insert_default();
+                    let entry = regions.regions.entry(combined_debug_name).or_default();
+                    entry.start_query_index = current_task_pass_index as u32;
                     current_task_pass_index += 1;
                 },
                 Pass::Barrier { barriers } => {
@@ -853,13 +854,11 @@ impl<U> CompiledTaskGraph<U> {
         }
 
         ctx.device.cmd_write_timestamp2(fif.cmd, vk::PipelineStageFlags2::ALL_COMMANDS, fif.query_pools.query_pool, current_task_pass_index as u32);
+        let regions = fif.query_pools.queries_data.get_or_insert_default();
 
-        let regions = crate::others::Regions {
-            regions,
-            query_pool_count: current_task_pass_index+1,
-        };
+        regions.regions.retain(|k, v| used.contains(k));
 
-        fif.query_pools.queries_data = Some(regions);
+        regions.query_pool_count = current_task_pass_index+1;
     }
     
     pub(crate) fn debug(&self) {

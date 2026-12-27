@@ -2,7 +2,7 @@ use std::{any::{Any, TypeId}, collections::HashMap};
 
 use lye::vk;
 use gpu_allocator::vulkan::Allocator;
-use crate::{buffer, others, query_pool_statistics};
+use crate::{buffer, others, query_pools};
 
 
 
@@ -15,7 +15,7 @@ pub struct PerFrameData {
     pub main_descriptor_set: vk::DescriptorSet,
     pub end_fence: vk::Fence,
     pub cmd: vk::CommandBuffer,    
-    pub query_pools: others::GpuQueryPools,
+    pub query_pools: query_pools::GpuQueryPools,
     pub scratch_buffer: buffer::ScratchBuffer,
     pub present_complete_semaphore: Option<vk::Semaphore>,
     pub other_data: HashMap<TypeId, Box<dyn Any + Sync + Send + 'static>>,
@@ -58,7 +58,7 @@ impl PerFrameData {
             .unwrap()[0];
 
         
-        let query_pools = others::GpuQueryPools::new(device);
+        let query_pools = query_pools::GpuQueryPools::new(device);
         
         Self {
             present_complete_semaphore,
@@ -71,12 +71,6 @@ impl PerFrameData {
         }
     }
 
-    /*
-    pub unsafe fn reset_gpu_queries(&mut self, device: &lye::Device) {
-        others::reset_queries(device, self);
-    }
-    */
-
     pub unsafe fn destroy_everything(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut Allocator) {
         if let Some(sem) = self.present_complete_semaphore {
             device.destroy_semaphore(sem, None);
@@ -88,8 +82,7 @@ impl PerFrameData {
         device.free_command_buffers(cmd_pool, &[self.cmd]);
         log::info!("destroyed cmd buffer frame data");          
 
-        // device.destroy_query_pool(self.query_pool, None);
-        // device.destroy_query_pool(self.pipeline_statistics_query_pool, None);
+        self.query_pools.destroy(device);
         log::info!("destroyed query pools frame data");
 
         self.scratch_buffer.destroy(device, allocator);

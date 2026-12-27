@@ -19,7 +19,7 @@ mod others;
 mod render_targets_data;
 mod per_frame_data;
 mod samplers;
-mod query_pool_statistics;
+mod query_pools;
 mod material;
 mod texture;
 mod octree;
