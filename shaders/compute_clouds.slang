@@ -11,7 +11,7 @@ void main(uint3 id: SV_DispatchThreadID) {
 
     uniforms = load_per_frame_uniforms();
 
-    float2 screen_uvs = (id.xy / (uniforms.screen_resolution/4));
+    float2 screen_uvs = (id.xy / (uniforms.screen_resolution / CLOUDS_IMAGE_DOWNSCALE_FACTOR));
 
     let ndc = float4(screen_uvs * 2 - 1, 1, 1);
     float3 ray_dir = mul(ndc, uniforms.inv_projection_matrix).xyz;
@@ -40,7 +40,9 @@ float baked_volume(float3 p) {
 void bake(uint3 id: SV_DispatchThreadID) {
     let clouds_image = storage_images_3d[BAKED_CLOUDS_STORAGE_IMAGE_IDX];
 
-    float3 pos = float3(id.xyz) * 0.1;
+    uniforms = load_per_frame_uniforms();
+
+    float3 pos = float3(id.xyz) * 0.1 + uniforms.time * 0.02;
     float v = baked_volume(pos);
 
     DifferentialPair<float3> dp_b = diffPair(pos);

@@ -156,6 +156,9 @@ public static UniformThing uniforms;
 // vxgi spec constants
 [SpecializationConstant] const uint VXGI_TEXTURE_SIZE = 128;
 
+// volumetric clouds spec constants
+[SpecializationConstant] const uint CLOUDS_IMAGE_DOWNSCALE_FACTOR = 4;
+
 float4 sample(uint k, SamplerState s, float2 uv) {
     return sampled_images[k].Sample(s, uv);
 }

@@ -99,8 +99,11 @@ float dsmoothstep2(float a, float b, float x) {
 [Differentiable]
 float sample_volume(in vec3 pos) {
     float density = fbm3((pos - 300) * 0.00015);
+    density = dsmoothstep2(0.3, 1.2, density+0.4);
     float height_factor = (abs(pos.y - 400) * 0.01);
-    return max(density - height_factor * 0.4, 0) * 0.25;
+    density = min(density, density+sample_density_baked_texture(pos * 0.002)*0.15);
+    
+    return max(density - height_factor * 0.4, 0) * 0.30;
 }
 
 float3 sample_grad(in vec3 pos) {
@@ -117,7 +120,7 @@ float3 sample_grad(in vec3 pos) {
 #define stepSize 32.0
 #define shadowStepSize 8.0
 #define maxSteps 64
-#define maxDist 5000.0
+#define maxDist 1500.0
 #define shadowSteps 16
 
 // You can change the anisotropy to whatever

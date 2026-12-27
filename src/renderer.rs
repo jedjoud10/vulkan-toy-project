@@ -773,27 +773,9 @@ impl InternalApp {
             .dispatch()
         );
 
-        
-        task_graph.add(ComputeTaskBuilder::new()
-            .write(virtual_clouds_render_target)
-            .set_function(move |ctx, fif, virtualized, _| unsafe {
-                ctx.device.cmd_bind_pipeline(
-                    fif.cmd,
-                    vk::PipelineBindPoint::COMPUTE,
-                    ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["main"],
-                );
-
-                let factor = crate::render_targets_data::CLOUDS_IMAGE_DOWNSCALE_FACTOR;
-                let group_size = 4;
-            
-                ctx.device.cmd_dispatch(fif.cmd, (size.x / factor).div_ceil(group_size), (size.y / 4).div_ceil(group_size), 1);
-            
-            })
-            .dispatch()
-        );
-        
         task_graph.add(ComputeTaskBuilder::new()
             .write(virtual_baked_clouds_image)
+            .debug_name("bake volumetric clouds")
             .set_function(move |ctx, fif, virtualized, _| unsafe {
                 ctx.device.cmd_bind_pipeline(
                     fif.cmd,
@@ -811,10 +793,11 @@ impl InternalApp {
             })
             .dispatch()
         );
-        
+                
         task_graph.add(ComputeTaskBuilder::new()
             .write(virtual_clouds_render_target)
             .read(virtual_baked_clouds_image)
+            .debug_name("volumetric clouds pass")
             .set_function(move |ctx, fif, virtualized, _| unsafe {
                 ctx.device.cmd_bind_pipeline(
                     fif.cmd,
@@ -825,7 +808,7 @@ impl InternalApp {
                 let factor = crate::render_targets_data::CLOUDS_IMAGE_DOWNSCALE_FACTOR;
                 let group_size = 4;
             
-                ctx.device.cmd_dispatch(fif.cmd, (size.x / factor).div_ceil(group_size), (size.y / 4).div_ceil(group_size), 1);
+                ctx.device.cmd_dispatch(fif.cmd, (size.x / factor).div_ceil(group_size), (size.y / factor).div_ceil(group_size), 1);
             
             })
             .dispatch()
@@ -1013,6 +996,7 @@ impl InternalApp {
             .read(virtual_rendered_image)
             .read(virtual_clouds_render_target)
             .write(virtual_rendered_image)
+            .debug_name("compose pre-bloom")
             .set_function(move |ctx, fif, virtualized, _| unsafe {
                 ctx.device.cmd_bind_pipeline(
                     fif.cmd,
@@ -1303,7 +1287,8 @@ pub fn create_pipeline_create_settings(
         spec_constants_bitflags,
         skybox::SKYBOX_RESOLUTION, skybox::CLOUDS_RESOLUTION, skybox::AMBIENT_SKYBOX_RESOLUTION,
         downscale_factor,
-        scene::VXGI_TEXTURE_SIZE
+        scene::VXGI_TEXTURE_SIZE,
+        crate::render_targets_data::CLOUDS_IMAGE_DOWNSCALE_FACTOR,
     ];
     
     let settings = vec![pipeline::PipelineCreateSettings {

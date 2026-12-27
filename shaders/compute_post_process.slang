@@ -96,13 +96,13 @@ void composite(uint3 id: SV_DispatchThreadID) {
 
     float2 screen_uvs = -screen_uvs_negative_one_to_one * 0.5 + 0.5;
 
-    const bool MULTI_TAP_BLURRING = false;
+    const bool MULTI_TAP_BLURRING = true;
 
     float4 rendered_colour = max(pre_compose.Load(coords), 0);
 
     float4 sampled_clouds = 0;
     if (MULTI_TAP_BLURRING) {
-        const int TAPS = 4;
+        const int TAPS = 16;
         for (int i = 0; i < TAPS; i++) {
             float2 hash = hash22(i * 1233.0 + screen_uvs_negative_one_to_one * 132.534531243);
             float2 offset = (hash - 0.5) * 0.01;
