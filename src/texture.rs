@@ -7,23 +7,56 @@ use crate::context::GraphicsContext;
 
 pub struct Texture {
     pub image: vk::Image,
-    pub image_view: vk::ImageView,
-    pub allocation: Allocation,
+    pub allocation: Option<Allocation>,
+    pub view: vk::ImageView,
+    pub mip_views: Option<Vec<vk::ImageView>>,
+    pub aspect: vk::ImageAspectFlags,
 }
 
 impl Texture {
-    pub unsafe fn null() -> Self {
+    pub fn null() -> Self {
         Self {
             image: vk::Image::null(),
-            image_view: vk::ImageView::null(),
-            allocation: Allocation::default(),
+            allocation: None,
+            view: vk::ImageView::null(),
+            mip_views: None,
+            aspect: vk::ImageAspectFlags::default(),
         }
     }
 
-    pub unsafe fn destroy(self, device: &lye::Device, allocator: &mut Allocator) {
-        device.destroy_image_view(self.image_view, None);
+    pub unsafe fn destroy(&mut self, device: &lye::Device, allocator: &mut gpu_allocator::vulkan::Allocator) {
+        device.destroy_image_view(self.view, None);
+
+        if let Some(mip_views) = self.mip_views.take() {
+            for mip_view in mip_views {
+                device.destroy_image_view(mip_view, None);
+                log::info!("destroyed bloom image view");
+            }
+        }
+
         device.destroy_image(self.image, None);
-        allocator.free(self.allocation).unwrap();
+        allocator.free(self.allocation.take().unwrap()).unwrap();
+    }
+
+    pub fn to_physical_image(&self) -> crate::task_graph::PhysicalImage {
+        crate::task_graph::PhysicalImage {
+            image: self.image,
+            image_view: self.view,
+            subresource_range: vk::ImageSubresourceRange::default()
+                .aspect_mask(self.aspect)
+                .base_array_layer(0)
+                .base_mip_level(0)
+                .layer_count(vk::REMAINING_ARRAY_LAYERS)
+                .level_count(vk::REMAINING_MIP_LEVELS),
+        }
+    }
+
+    pub fn add_mip_views_to_allocator(&self, bindless_allocator: &mut crate::per_frame_data::BindlessImageAllocator) -> u32 {
+        let old = bindless_allocator.current();
+        for image_view in self.mip_views.as_ref().unwrap().iter() {
+            bindless_allocator.push(*image_view);
+        }
+        old
     }
 }
 
@@ -210,7 +243,125 @@ pub unsafe fn create_texture(
 
     Texture {
         image,
-        image_view,
-        allocation,
+        allocation: Some(allocation),
+        view: image_view,
+        mip_views: None,
+        aspect: vk::ImageAspectFlags::COLOR,
+    }
+}
+
+
+pub unsafe fn create_render_target(
+    ctx: &GraphicsContext,
+    format: vk::Format,
+    extent: vk::Extent2D,
+    scaling_factor: u32,
+    name: &str,
+    mip_levels: Option<u32>,
+    generate_mip_views: bool,
+    aspect: vk::ImageAspectFlags,
+    usage: vk::ImageUsageFlags,
+) -> Texture {
+    let crate::context::InnerGraphicsContext {
+        device,
+        queue_family_index,
+        allocator,
+        debug_marker,
+        ..
+    } = ctx;
+    let mut allocator_guard = allocator.lock().unwrap();
+    let allocator = &mut *allocator_guard;
+    let queue_family_index = *queue_family_index;
+
+
+    let queue_family_indices = [queue_family_index];
+    let image_create_info = vk::ImageCreateInfo::default()
+        .extent(vk::Extent3D {
+            width: extent.width / scaling_factor,
+            height: extent.height / scaling_factor,
+            depth: 1,
+        })
+        .format(format)
+        .image_type(vk::ImageType::TYPE_2D)
+        .initial_layout(vk::ImageLayout::UNDEFINED)
+        .mip_levels(mip_levels.unwrap_or(1))
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .usage(usage)
+        .samples(vk::SampleCountFlagBits::TYPE_1)
+        .queue_family_indices(&queue_family_indices)
+        .tiling(vk::ImageTiling::OPTIMAL)
+        .array_layers(1);
+    let image = device.create_image(&image_create_info, None).unwrap();
+    let requirements = device.get_image_memory_requirements(image);
+
+    let image_allocation = allocator
+        .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
+            name: &format!("Image Allocation"),
+            requirements,
+            linear: false,
+            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+            location: gpu_allocator::MemoryLocation::GpuOnly,
+        })
+        .unwrap();
+
+    device
+        .bind_image_memory(image, image_allocation.memory(), image_allocation.offset())
+        .unwrap();
+
+    crate::debug::set_object_name(image, debug_marker, name);
+
+    let entire_subresource_range = vk::ImageSubresourceRange::default()
+        .aspect_mask(aspect)
+        .level_count(vk::REMAINING_MIP_LEVELS)
+        .layer_count(1);
+
+    
+    let single_level_subresource_range = vk::ImageSubresourceRange::default()
+        .aspect_mask(aspect)
+        .level_count(1)
+        .layer_count(1);
+
+    let image_view_create_info = vk::ImageViewCreateInfo::default()
+        .components(vk::ComponentMapping::default())
+        .flags(vk::ImageViewCreateFlags::empty())
+        .format(format)
+        .image(image)
+        .subresource_range(entire_subresource_range)
+        .view_type(vk::ImageViewType::TYPE_2D);
+    let image_view = device
+        .create_image_view(&image_view_create_info, None)
+        .unwrap();
+
+    let mip_views = generate_mip_views.then(|| {
+        let mip_levels = mip_levels.unwrap();
+        let mut mips_views = Vec::<vk::ImageView>::new();
+        for mip_level in 0..mip_levels {
+            let bloom_image_view_create_info = vk::ImageViewCreateInfo::default()
+                .components(vk::ComponentMapping::default())
+                .flags(vk::ImageViewCreateFlags::empty())
+                .format(format)
+                .image(image)
+                .subresource_range(vk::ImageSubresourceRange::default()
+                    .aspect_mask(aspect)
+                    .base_array_layer(0)
+                    .layer_count(1)
+                    .base_mip_level(mip_level)
+                    .level_count(1)
+                )
+                .view_type(vk::ImageViewType::TYPE_2D);
+            let image_view = device
+                .create_image_view(&bloom_image_view_create_info, None)
+                .unwrap();
+            mips_views.push(image_view);
+        }
+        mips_views
+    });
+
+    Texture {
+        image,
+        allocation: Some(image_allocation),
+        view: image_view,
+        mip_views,
+        aspect,
     }
 }
