@@ -62,12 +62,14 @@ pub struct RenderTargetsData {
     pub rendered_image: RenderTexture,
     pub rendered_depth: RenderTexture,
     pub bloom_image: RenderTexture,
+    pub clouds_image: RenderTexture,
 }
 
 impl RenderTargetsData {
     pub unsafe fn create_constant_descriptor_sets(
     ) -> Self {
         Self {
+            clouds_image: RenderTexture::null(),
             rendered_image: RenderTexture::null(),
             rendered_depth: RenderTexture::null(),
             bloom_image: RenderTexture::null()            
@@ -110,6 +112,24 @@ impl RenderTargetsData {
             vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::SAMPLED
         );
 
+        let clouds = create_image(
+            device,
+            rendered_image_format,
+            allocator,
+            queue_family_index,
+            vk::Extent2D {
+                width: extent.width / 4,
+                height: extent.height / 4,
+            },
+            debug_marker,
+            scaling_factor,
+            "Clouds Render Target",
+            None,
+            false,
+            vk::ImageAspectFlags::COLOR,
+            vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED
+        );
+
         let depth_image_format = vk::Format::D32_SFLOAT;
         let rendered_depth = create_image(
             device,
@@ -148,12 +168,14 @@ impl RenderTargetsData {
         self.rendered_image = rendered_image;
         self.bloom_image = bloom_image;
         self.rendered_depth = rendered_depth;
+        self.clouds_image = clouds;
     }
     
     pub unsafe fn destroy_rt_images_and_image_views(&mut self, device: &lye::Device, allocator: &mut gpu_allocator::vulkan::Allocator) {
         self.bloom_image.destroy(device, allocator);
         self.rendered_depth.destroy(device, allocator);
         self.rendered_image.destroy(device, allocator);
+        self.clouds_image.destroy(device, allocator);
     }
 }
 

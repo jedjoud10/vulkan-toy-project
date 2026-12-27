@@ -43,6 +43,7 @@ use crate::per_frame_data::PerFrameData;
 use crate::render_targets_data::RenderTargetsData;
 
 const COMPUTE_POST_PROCESS: &str = "compute_post_process";
+const COMPOSITING_ENTRY_POINT: &str = "composite";
 const BLOOM_UPSAMPLE_ENTRY_POINT: &str = "bloom_upsample";
 const BLOOM_DOWNSAMPLE_ENTRY_POINT: &str = "bloom_downsample";
 const WRITE_SWAPCHAIN_IMAGE_ENTRY_POINT: &str = "write_swapchain_image";
@@ -51,6 +52,8 @@ const WRITE_CLOUDS_ENTRY_POINT: &str = "write_clouds";
 const WRITE_SKYBOX_ENTRY_POINT: &str = "write_skybox";
 const BLUR_AMBIENT_SKYBOX_ENTRY_POINT: &str = "blur_skybox_ambient";
 const COMPUTE_FULLSCREEN: &str = "fullscreen";
+const COMPUTE_FULLSCREEN_CLOUDS: &str = "compute_clouds";
+
 
 const COMPUTE_SDF: &str = "compute_sdf";
 const COMPUTE_LIGHTPROBES: &str = "compute_lightprobes";
@@ -388,6 +391,8 @@ impl InternalApp {
         storage_images_allocator.push(self.skybox.ambient_skybox_array_image_view);
         storage_images_allocator.push(self.skybox.clouds_image_view);
         storage_images_allocator.push(chunk_generation.readback_voxel_image.image_view);
+        storage_images_allocator.push(self.render_targets.clouds_image.view);
+        
                 
         // add bloom storage image views
         let bloom_storage_images_start_index = self.render_targets.bloom_image.add_mip_views_to_allocator(&mut storage_images_allocator);
@@ -404,7 +409,8 @@ impl InternalApp {
         sampled_images_allocator.push(self.skybox.skybox_image_view);
         sampled_images_allocator.push(self.skybox.ambient_skybox_image_view);
         sampled_images_allocator.push(self.skybox.clouds_image_view);
-        sampled_images_allocator.push(self.render_targets.rendered_image.view);
+        sampled_images_allocator.push(self.render_targets.clouds_image.view);
+        let rendered_image_sampler_index = sampled_images_allocator.push(self.render_targets.rendered_image.view);
         
         // add bloom sampled image views
         let bloom_sampled_images_entire_bloom_image_index = sampled_images_allocator.push(self.render_targets.bloom_image.view);
@@ -414,9 +420,6 @@ impl InternalApp {
         for material in self.materials.iter_mut() {
             material.add_per_frame_sampled_images(&mut sampled_images_allocator);
         }
-
-        // constant as above
-        let rendered_image_sampler_index = 3;
 
         let samplers = [
             vk::DescriptorImageInfo::default()
@@ -733,6 +736,7 @@ impl InternalApp {
 
         let virtual_rendered_image = VirtualImage("rendered");
         let virtual_rendered_bloom = VirtualImage("bloom");
+        let virtual_clouds_image = VirtualImage("clouds");
         let virtual_depth_image = VirtualImage("depth");
 
         let virtual_swapchain = VirtualImage("swapchain");
@@ -757,6 +761,22 @@ impl InternalApp {
             
                 ctx.device.cmd_dispatch(fif.cmd, skybox::SKYBOX_RESOLUTION.div_ceil(8), skybox::SKYBOX_RESOLUTION.div_ceil(8), 6);
 
+            })
+            .dispatch()
+        );
+
+        
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(virtual_clouds_image)
+            .set_function(move |ctx, fif, virtualized, _| unsafe {
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["main"],
+                );
+            
+                ctx.device.cmd_dispatch(fif.cmd, (size.x / 4).div_ceil(8), (size.y / 4).div_ceil(8), 1);
+            
             })
             .dispatch()
         );
@@ -937,6 +957,21 @@ impl InternalApp {
             });
         task_graph.add(graphics_task.dispatch());
         
+        task_graph.add(ComputeTaskBuilder::new()
+            .read(virtual_rendered_image)
+            .read(virtual_clouds_image)
+            .write(virtual_rendered_image)
+            .set_function(move |ctx, fif, virtualized, _| unsafe {
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_POST_PROCESS][COMPOSITING_ENTRY_POINT]
+                );
+
+                ctx.device.cmd_dispatch(fif.cmd, size.x.div_ceil(8), size.y.div_ceil(8), 6);
+            })
+            .dispatch()
+        );
 
         let bloom_image_mip_count = self.render_targets.bloom_image.mip_views.as_ref().unwrap().len() as u32;
         let bloom_pass = ComputeTaskBuilder::new()
@@ -1217,7 +1252,7 @@ pub fn create_pipeline_create_settings(
     
     let settings = vec![pipeline::PipelineCreateSettings {
         pipeline_debug_name: "post process compute pipeline",
-        wtf_kind_of_pipeline_is_this: pipeline::PipelineCreateType::Compute { entry_points: &[WRITE_SWAPCHAIN_IMAGE_ENTRY_POINT, BLOOM_DOWNSAMPLE_ENTRY_POINT, BLOOM_UPSAMPLE_ENTRY_POINT] },
+        wtf_kind_of_pipeline_is_this: pipeline::PipelineCreateType::Compute { entry_points: &[WRITE_SWAPCHAIN_IMAGE_ENTRY_POINT, BLOOM_DOWNSAMPLE_ENTRY_POINT, BLOOM_UPSAMPLE_ENTRY_POINT, COMPOSITING_ENTRY_POINT] },
         spec_constants: Some(spec_constants.clone()),
         file_name_without_extension: COMPUTE_POST_PROCESS,
     }, pipeline::PipelineCreateSettings {
@@ -1275,6 +1310,11 @@ pub fn create_pipeline_create_settings(
         wtf_kind_of_pipeline_is_this: pipeline::PipelineCreateType::GraphicsMeshShader { face_culling: true, task_shader: true },
         spec_constants: Some(spec_constants.clone()),
         file_name_without_extension: RASTERIZED_MS_GENERATED_GRASS_SPV,
+    }, pipeline::PipelineCreateSettings {
+        pipeline_debug_name: "clouds fullscreen",
+        wtf_kind_of_pipeline_is_this: pipeline::PipelineCreateType::Compute { entry_points: &["main"] },
+        spec_constants: Some(spec_constants.clone()),
+        file_name_without_extension: COMPUTE_FULLSCREEN_CLOUDS,
     }];
 
     settings

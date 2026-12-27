@@ -288,6 +288,7 @@ float4 clouds_interesting(float3 ray_dir, float3 ray_pos) {
 }
 
 float4 clouds(float3 ray_dir, float3 ray_pos) {
+    return 0;
     
 
     float4 clouds_colour_opacity = 0;

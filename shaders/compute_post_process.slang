@@ -76,6 +76,37 @@ float3 aces(float3 x) {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void composite(uint3 id: SV_DispatchThreadID) {
+    let pre_compose = storage_images[RENDERED_STORAGE_IMAGE_IDX];
+    let clouds_image = sampled_images[FULLSCREEN_CLOUDS_SAMPLED_IMAGE_IDX];
+
+    SamplerState sampler = samplers[LINEAR_CLAMPED_SAMPLER_IDX];
+
+    let uniforms = storage_buffers_readonly[UNIFORM_BUFFER_THINGY_IDX].Load<UniformThing>(0);
+
+    uint2 coords = id.xy;
+
+    float2 screen_uvs_negative_one_to_one = ((float2)coords) / uniforms.screen_resolution;
+    screen_uvs_negative_one_to_one *= 2.0;
+    screen_uvs_negative_one_to_one -= 1.0;
+    screen_uvs_negative_one_to_one.y = -screen_uvs_negative_one_to_one.y;
+    screen_uvs_negative_one_to_one.x = -screen_uvs_negative_one_to_one.x;
+
+    float2 screen_uvs = -screen_uvs_negative_one_to_one * 0.5 + 0.5;
+
+    float4 rendered_colour = max(pre_compose.Load(coords), 0);
+    float4 sampled_clouds = clouds_image.Sample(sampler, screen_uvs);
+
+    float4 composited_colour = rendered_colour;
+
+    if (rendered_colour.w == 0) {
+        composited_colour = lerp(composited_colour, sampled_clouds, sampled_clouds.w);
+    }
+
+    pre_compose.Store(coords, composited_colour);
+}
 
 // #define SHORT_CIRCUIT_NO_TONEMAPPING
 

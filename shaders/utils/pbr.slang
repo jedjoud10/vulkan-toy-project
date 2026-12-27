@@ -6,6 +6,7 @@
 #include "sdf.slang"
 #include "triplanar.slang"
 #include "vxgi.slang"
+#include "zi7ar21_clouds.slang"
 
 #define PI 3.1415926538
 
@@ -172,9 +173,11 @@ float hw_trace_shadow_light(float3 world, float3 light) {
 
 float3 get_sun_shadow(float3 world, float3 normal, float3 sun) {
 	float3 randomized_sun_direction = normalize(sun + GetRandomSphereDir() * 0.02);
-	let clouds_shadow = 1-clouds(randomized_sun_direction, world).a;
 
-	if (clouds_shadow == 0) {
+    // let clouds_shadow = 1-clouds(randomized_sun_direction, world).a;
+    // let clouds_shadow = 1 - radiance(world, sun, 0).w;
+    let clouds_shadow = 1;
+    if (clouds_shadow == 0) {
 		return 0.0;
 	}
 
