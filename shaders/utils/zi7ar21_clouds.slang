@@ -98,12 +98,14 @@ float dsmoothstep2(float a, float b, float x) {
 
 [Differentiable]
 float sample_volume(in vec3 pos) {
-    float density = fbm3((pos - 300) * 0.00015);
+    float3 scale = float3(1, 4, 1);
+    // float curl = sample_density_baked_texture(pos * 0.0003) * 0.01;
+    float density = fbm3((pos - 300) * 0.00015 * scale + uniforms.time * 0.002);
     density = dsmoothstep2(0.3, 1.2, density+0.4);
     float height_factor = (abs(pos.y - 400) * 0.01);
     density = min(density, density+sample_density_baked_texture(pos * 0.002)*0.15);
     
-    return max(density - height_factor * 0.4, 0) * 0.30;
+    return max(density - height_factor * 0.4, 0) * 0.40;
 }
 
 float3 sample_grad(in vec3 pos) {
@@ -117,14 +119,14 @@ float3 sample_grad(in vec3 pos) {
 }
 
 
-#define stepSize 32.0
-#define shadowStepSize 8.0
-#define maxSteps 64
-#define maxDist 1500.0
-#define shadowSteps 16
+#define stepSize 16.0
+#define shadowStepSize 16.0
+#define maxSteps 128
+#define maxDist 15000.0
+#define shadowSteps 8
 
 // You can change the anisotropy to whatever
-#define anisotropy 0.3
+#define anisotropy 0.5
 
 // Henyey-Greenstein Scattering Function
 float henyeygreenstein(vec3 rd, vec3 lightDirection) {
@@ -140,10 +142,10 @@ float getLight(vec3 pos) {
     float3 lightDirection = uniforms.sun.xyz;
     float transmittance = 1.0;
     for(int i = 0; i < shadowSteps; i++) {
-        float density = max(sample_volume(pos + lightDirection * t) * shadowStepSize, 0.0);
-        transmittance *= exp(-density * shadowSteps);
+        float density = max(sample_volume(pos + lightDirection * t), 0.0);
+        transmittance *= exp(-density * shadowStepSize);
 
-        if (transmittance < 0.01) {
+        if (transmittance < 0.001) {
             break;
         }
 
@@ -155,8 +157,8 @@ float getLight(vec3 pos) {
 
 static uint2 rand_cloud_id_seed;
 
-float4 radiance(vec3 ro, vec3 rd) {
-    float t = hash12(rand_cloud_id_seed * 1123.43242123)*stepSize;
+float4 radiance(vec3 ro, vec3 rd, float near, float far) {
+    float t = near + hash12(rand_cloud_id_seed * 1123.43242123)*stepSize;
     float transmittance = 1.0;
     float3 lightDir = uniforms.sun.xyz;
     float lightEnergy = 0.0;
@@ -167,7 +169,7 @@ float4 radiance(vec3 ro, vec3 rd) {
     for(int i = 0; i < maxSteps; i++) {
         float3 pos = ro + rd * t;
 
-        if(t > maxDist) {
+        if(t > maxDist | t > far) {
             break;
         }
 
@@ -192,20 +194,18 @@ float4 radiance(vec3 ro, vec3 rd) {
         t += stepSize;
     }
     float3 sun_colour = sun_colour(uniforms.sun.xyz);
-    vec3 color = lightEnergy * sun_colour * 20.0 * henyeygreenstein(rd, lightDir);
-    return float4(color + ambient * 0.25 + ambient_transmitted * 0.15, 1-transmittance);
-    // return float4(ambient, 1.0);
-    // return color;
+    vec3 color = lightEnergy * sun_colour * 5.0 * henyeygreenstein(rd, lightDir);
+    return float4(color + ambient * 0.2 + ambient_transmitted * 0.20, 1-transmittance);
 }
 
 
 float4 radiance2(float3 ro, float3 rd) {
     float horizontal_bounds = 5000;
     float min_height = 200;
-    float max_height = 400;
+    float max_height = 600;
 
     if (let hit = ray_box(ro, rd, float3(-horizontal_bounds, min_height, -horizontal_bounds), float3(horizontal_bounds, max_height, horizontal_bounds))) {
-        return radiance(ro + hit.near * rd, rd);
+        return radiance(ro, rd, hit.near, hit.far);
     }
 
     return 0.0;

@@ -796,26 +796,7 @@ impl InternalApp {
             })
             .dispatch()
         );
-                
-        task_graph.add(ComputeTaskBuilder::new()
-            .write(virtual_clouds_render_target)
-            .read(virtual_baked_clouds_image)
-            .debug_name("volumetric clouds pass")
-            .set_function(move |ctx, fif, virtualized, _| unsafe {
-                ctx.device.cmd_bind_pipeline(
-                    fif.cmd,
-                    vk::PipelineBindPoint::COMPUTE,
-                    ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["main"],
-                );
 
-                let factor = crate::render_targets_data::CLOUDS_IMAGE_DOWNSCALE_FACTOR;
-                let group_size = 4;
-            
-                ctx.device.cmd_dispatch(fif.cmd, (size.x / factor).div_ceil(group_size), (size.y / factor).div_ceil(group_size), 1);
-            
-            })
-            .dispatch()
-        );
 
         // self.device.cmd_write_timestamp2(cmd, vk::PipelineStageFlags2::ALL_COMMANDS, query_pool, query_pool_statistics::ENTIRE_FRAME_QUERY_START);
         
@@ -843,6 +824,27 @@ impl InternalApp {
                 );
 
                 ctx.device.cmd_dispatch(fif.cmd, skybox::AMBIENT_SKYBOX_RESOLUTION, skybox::AMBIENT_SKYBOX_RESOLUTION, 6);
+            })
+            .dispatch()
+        );
+
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(virtual_clouds_render_target)
+            .read(virtual_baked_clouds_image)
+            .read(virtual_ambient_skybox_resource)
+            .debug_name("volumetric clouds pass")
+            .set_function(move |ctx, fif, virtualized, _| unsafe {
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["main"],
+                );
+
+                let factor = crate::render_targets_data::CLOUDS_IMAGE_DOWNSCALE_FACTOR;
+                let group_size = 4;
+            
+                ctx.device.cmd_dispatch(fif.cmd, (size.x / factor).div_ceil(group_size), (size.y / factor).div_ceil(group_size), 1);
+            
             })
             .dispatch()
         );

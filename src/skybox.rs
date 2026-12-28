@@ -23,6 +23,15 @@ impl Skybox {
         self.skybox_image.destroy(device, allocator);
         self.clouds_image.destroy(device, allocator);
         self.ambient_skybox_image.destroy(device, allocator);
+        self.baked_clouds_image.destroy(device, allocator);
+
+        device.destroy_image_view(self.skybox_image_view, None);
+        device.destroy_image_view(self.skybox_array_image_view, None);
+
+        device.destroy_image_view(self.ambient_skybox_image_view, None);
+        device.destroy_image_view(self.ambient_skybox_array_image_view, None);
+                
+        device.destroy_image_view(self.clouds_image_view, None);
     }
 }
 
@@ -58,7 +67,7 @@ pub unsafe fn create_skybox(
 
     let baked_clouds_image = crate::texture::create_texture2(
         ctx,
-        FORMAT,
+        vk::Format::R8G8B8A8_SNORM,
         vk::Extent3D {
             width: BAKED_CLOUDS_RESOLUTION,
             height: BAKED_CLOUDS_RESOLUTION,

@@ -42,7 +42,7 @@ void bake(uint3 id: SV_DispatchThreadID) {
 
     uniforms = load_per_frame_uniforms();
 
-    float3 pos = float3(id.xyz) * 0.1 + uniforms.time * 0.02;
+    float3 pos = float3(id.xyz) * 0.1;
     float v = baked_volume(pos);
 
     DifferentialPair<float3> dp_b = diffPair(pos);
