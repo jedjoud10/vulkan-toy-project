@@ -48,8 +48,7 @@ vec2 rotate(vec2 vec, float rot) {
 
 
 [Differentiable]
-float fbm3(vec3 pos)
-{
+float fbm3(vec3 pos) {
     // Set-Up Variables
     float value = 0.0;
     float scale = 1.0;
@@ -57,8 +56,7 @@ float fbm3(vec3 pos)
     float t = 0.0;
 
     // Octaves
-    for (int i = 0; i < octaves; i++)
-    {
+    for (int i = 0; i < octaves; i++) {
         t += atten;
 
         float density = sample_density_baked_texture(pos * scale) * atten;
@@ -136,9 +134,8 @@ float henyeygreenstein(vec3 rd, vec3 lightDirection) {
     return x*((1.0-(g*g))/pow(((1.0+(g*g))-((2.0*g)*cos_theta)), 1.5));
 }
 
-//
 float getLight(vec3 pos) {
-    float t = hash12(rand_cloud_id_seed * 1123.43242123) * shadowStepSize;
+    float t = hash12(rand_cloud_id_seed * 942.6945) * shadowStepSize;
     float3 lightDirection = uniforms.sun.xyz;
     float transmittance = 1.0;
     for(int i = 0; i < shadowSteps; i++) {
@@ -150,7 +147,6 @@ float getLight(vec3 pos) {
         }
 
         t += shadowStepSize;
-
     }
     return transmittance;
 }
@@ -184,7 +180,7 @@ float4 radiance(vec3 ro, vec3 rd, float near, float far) {
                 ambient += density.x * stepSize * transmittance * get_environment_diffuse(normalize(normal));
             }
 
-            ambient_transmitted += density.x * stepSize * transmittance * get_environment_diffuse(rd);
+            ambient_transmitted += density.x * stepSize * transmittance;
         }
 
         if (transmittance < 0.01) {
@@ -194,7 +190,10 @@ float4 radiance(vec3 ro, vec3 rd, float near, float far) {
         t += stepSize;
     }
     float3 sun_colour = sun_colour(uniforms.sun.xyz);
+
     vec3 color = lightEnergy * sun_colour * 5.0 * henyeygreenstein(rd, lightDir);
+    ambient_transmitted *= get_environment_diffuse(rd);
+
     return float4(color + ambient * 0.2 + ambient_transmitted * 0.20, 1-transmittance);
 }
 

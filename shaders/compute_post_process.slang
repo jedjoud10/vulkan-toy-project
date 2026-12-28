@@ -104,7 +104,7 @@ void composite(uint3 id: SV_DispatchThreadID) {
     if (MULTI_TAP_BLURRING) {
         const int TAPS = 16;
         for (int i = 0; i < TAPS; i++) {
-            float2 hash = hash22(i * 1233.0 + screen_uvs_negative_one_to_one * 132.534531243);
+            float2 hash = hash22(i * float2(9634.3534, 348.4538) + screen_uvs_negative_one_to_one * 4898.534531243);
             float2 offset = (hash - 0.5) * 0.01;
             sampled_clouds += clouds_image.Sample(sampler, screen_uvs + offset);
         }
