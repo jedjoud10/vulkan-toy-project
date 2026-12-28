@@ -2,7 +2,7 @@ use std::{any::{Any, TypeId}, collections::HashMap};
 
 use lye::vk;
 use gpu_allocator::vulkan::Allocator;
-use crate::{buffer, others, query_pools};
+use crate::{buffer, others::{self, TimelineSemaphore}, query_pools};
 
 
 
@@ -18,7 +18,9 @@ pub struct PerFrameData {
     pub query_pools: query_pools::GpuQueryPools,
     pub scratch_buffer: buffer::ScratchBuffer,
     pub present_complete_semaphore: Option<vk::Semaphore>,
+    pub timeline_semaphore: TimelineSemaphore,
     pub other_data: HashMap<TypeId, Box<dyn Any + Sync + Send + 'static>>,
+    pub timeline_value: u64,
 }
 
 impl PerFrameData {
@@ -32,10 +34,12 @@ impl PerFrameData {
         create_present_complete_semaphore: bool,
     ) -> Self {
         let present_complete_semaphore = create_present_complete_semaphore.then(|| {
-            device
+           device
                 .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
                 .unwrap()    
         });
+
+        let timeline_semaphore = TimelineSemaphore::new(device, None);
         
         let end_fence = device.create_fence(&vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED), None).unwrap();
         log::info!("created semaphore and fence");
@@ -61,6 +65,8 @@ impl PerFrameData {
         let query_pools = query_pools::GpuQueryPools::new(device);
         
         Self {
+            timeline_semaphore,
+            timeline_value: 0,
             present_complete_semaphore,
             end_fence,
             cmd,
@@ -75,6 +81,8 @@ impl PerFrameData {
         if let Some(sem) = self.present_complete_semaphore {
             device.destroy_semaphore(sem, None);
         } 
+
+        self.timeline_semaphore.destroy(device);
 
         device.destroy_fence(self.end_fence, None);
         log::info!("destroyed semaphore and fences frame data");            

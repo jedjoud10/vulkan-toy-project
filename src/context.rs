@@ -1,3 +1,4 @@
+use lye::TaggedStructure;
 use lye::vk;
 use rayon::iter::ParallelIterator;
 use smallvec::SmallVec;
@@ -542,6 +543,8 @@ impl InnerGraphicsContext {
 
         let mut per_frame_data = self.frames_in_flight[frame_in_flight_index ].take().unwrap();
         let present_complete_semaphore = per_frame_data.present_complete_semaphore.unwrap();
+        let timeline_semaphore = &mut per_frame_data.timeline_semaphore;
+        
         let end_fence = per_frame_data.end_fence;
 
 
@@ -603,23 +606,42 @@ impl InnerGraphicsContext {
     }
 
     // returns true if we should recreate the swapchain immediately
-    pub unsafe fn present(&mut self, info: SwapchainPresentInfo, frame_count: &mut u64) -> bool {
-        let now = Instant::now();
-        // self.last_frame_cpu_cmd_record_duration = now - cpu_cmd_record_start;
+    pub unsafe fn present(&mut self, mut info: SwapchainPresentInfo, frame_count: &mut u64) -> bool {
+        let timeline_semaphore = &mut info.per_frame_data.timeline_semaphore; 
+        let present_complete_semaphore = info.per_frame_data.present_complete_semaphore.unwrap();
+        let render_finished_semaphore = info.render_finished_semaphore;
 
-        let render_finished_semaphore = [info.render_finished_semaphore];
-        let present_complete_semaphores = [info.per_frame_data.present_complete_semaphore.unwrap()];
+        let signal_value = timeline_semaphore.next_value();
 
-        let cmds = [info.per_frame_data.cmd];
+        let timeline_semaphores = [**timeline_semaphore];
+        let wait_semaphores = [present_complete_semaphore];
+        let signal_semaphores = [render_finished_semaphore];
+
+        let cmd = info.per_frame_data.cmd;
         let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
-        let submit_info = vk::SubmitInfo::default()
-            .command_buffers(&cmds)
-            .signal_semaphores(&render_finished_semaphore)
-            .wait_dst_stage_mask(&wait_masks)
-            .wait_semaphores(&present_complete_semaphores);
 
+
+        // https://github.com/pannapudi/myndgera/blob/main/src/vulkan/swapchain.rs
+        let wait_semaphore_infos = [vk::SemaphoreSubmitInfo::default()
+            .semaphore(present_complete_semaphore)
+            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let signal_semaphore_infos = [
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(render_finished_semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(**timeline_semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .value(signal_value),
+        ];
+
+        let cmd_buffer_info = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+        let submit_info = vk::SubmitInfo2::default()
+            .command_buffer_infos(&cmd_buffer_info)
+            .signal_semaphore_infos(&signal_semaphore_infos)
+            .wait_semaphore_infos(&wait_semaphore_infos);
         self.device
-            .queue_submit(self.queue, &[submit_info], info.per_frame_data.end_fence)
+            .queue_submit2(self.queue, &[submit_info], info.per_frame_data.end_fence)
             .unwrap();
 
         let swapchains = [self.surface_swapchain.as_ref().unwrap().swapchain];
@@ -627,15 +649,15 @@ impl InnerGraphicsContext {
         let present_info = vk::PresentInfoKHR::default()
             .swapchains(&swapchains)
             .image_indices(&indices)
-            .wait_semaphores(&render_finished_semaphore);
+            .wait_semaphores(&signal_semaphores);
 
         let suboptimal = self.surface_swapchain.as_ref().unwrap().swapchain_loader
             .queue_present(self.queue, &present_info)
             .unwrap();
 
-        self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
 
-        // self.device.wait_for_fences(&[end_fence], true, u64::MAX).unwrap();
+        info.per_frame_data.timeline_value = signal_value;
+        self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
         
         *frame_count += 1;
         suboptimal
@@ -654,21 +676,25 @@ impl InnerGraphicsContext {
         let mut per_frame_data = self.frames_in_flight[frame_in_flight_index ].take().unwrap();
         let end_fence = per_frame_data.end_fence;
 
+
+        let signal_value = per_frame_data.timeline_semaphore.value();
+        let semaphores = [*per_frame_data.timeline_semaphore];
+        let values = [signal_value];
+        let wait_info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&values);
+        self.device.wait_semaphores(&wait_info, u64::MAX).unwrap();
+
         let pre_wait_for_fence = Instant::now();
         if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
             log::error!("wait on fence err: {:?}", err);
         } else {
             per_frame_data.query_pools.try_import_query_data(&self.device, self.timestamp_period);
         }
-
         let post_wait_for_fence = Instant::now();
+
+
         
-
-        // let present_complete_semaphores = [per_frame_data.present_complete_semaphore.unwrap()];
-        // let semaphore_wait_info = &vk::SemaphoreWaitInfo::default().semaphores(&present_complete_semaphores);
-        // self.device.wait_semaphores(semaphore_wait_info, u64::MAX).unwrap();
-
-
         self.recompiler.try_wait(&self.device, &mut self.graphics_pipelines, &mut self.compute_pipelines);
         self.device.reset_fences(&[end_fence]).unwrap();
         
@@ -679,24 +705,36 @@ impl InnerGraphicsContext {
         }
     }
     
-    pub unsafe fn present_no_swapchain(&mut self, info: FrameInFlightPresentInfo, frame_count: &mut u64) {
-        let cmds = [info.per_frame_data.cmd];
-        // let present_complete_semaphores = [info.per_frame_data.present_complete_semaphore.unwrap()];
+    pub unsafe fn present_no_swapchain(&mut self, mut info: FrameInFlightPresentInfo, frame_count: &mut u64) {
+        let timeline_semaphore = &mut info.per_frame_data.timeline_semaphore; 
 
+        let signal_value = timeline_semaphore.next_value();
+
+        let timeline_semaphores = [**timeline_semaphore];
+
+        let cmd = info.per_frame_data.cmd;
         let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
-        let submit_info = vk::SubmitInfo::default()
-            .command_buffers(&cmds)
-            .signal_semaphores(&[])
-            .wait_dst_stage_mask(&wait_masks)
-            .wait_semaphores(&[]);
 
+
+        // https://github.com/pannapudi/myndgera/blob/main/src/vulkan/swapchain.rs
+        let wait_semaphore_infos = [];
+        let signal_semaphore_infos = [
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(**timeline_semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .value(signal_value),
+        ];
+
+        let cmd_buffer_info = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+        let submit_info = vk::SubmitInfo2::default()
+            .command_buffer_infos(&cmd_buffer_info)
+            .signal_semaphore_infos(&signal_semaphore_infos)
+            .wait_semaphore_infos(&wait_semaphore_infos);
         self.device
-            .queue_submit(self.queue, &[submit_info], info.per_frame_data.end_fence)
+            .queue_submit2(self.queue, &[submit_info], info.per_frame_data.end_fence)
             .unwrap();
 
         self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
-
-        // self.device.wait_for_fences(&[end_fence], true, u64::MAX).unwrap();
         
         *frame_count += 1;
     }
