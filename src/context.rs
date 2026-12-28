@@ -828,3 +828,41 @@ fn create_context_test_task_graph() {
         context.destroy();
     }
 }
+
+#[test]
+fn create_context_test_sparse_buffer() {
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    
+    unsafe {
+        let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
+        let frames_in_flight = context.frames_in_flight.len();
+        let mut frame_count = 0u64;
+        
+        let mut sparse_buffer = crate::buffer::create_sparse_partially_resident_buffer(&context.device, &context.debug_marker, 4294967292, "4 gigabyte buffer");
+        assert_eq!(sparse_buffer.allocations.len(), 0);
+
+        for _ in 0..frames_in_flight {
+            context.acquire_present_per_frame_loop(&mut frame_count, |ctx, fif| {
+                let cmd = fif.per_frame_data.cmd;
+                
+                let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                ctx.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+                ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+                fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
+
+                sparse_buffer.make_sure_allocated_blocks_in_range(0, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
+
+                ctx.device.end_command_buffer(cmd).unwrap();
+            });
+        }
+
+        context.device.device_wait_idle().unwrap();
+
+        assert_eq!(sparse_buffer.allocations.len(), 1);
+
+        sparse_buffer.destroy(&context.device, &mut context.allocator.lock().unwrap());
+                
+        context.destroy();
+    }
+}
