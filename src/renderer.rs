@@ -10,6 +10,9 @@ use rayon::iter::ParallelExtend;
 use rayon::iter::ParallelIterator;
 use crate::material::GpuMaterialInfo;
 use crate::model;
+use crate::camera::Camera;
+use crate::vehicle::Vehicle;
+use crate::player::Player;
 use crate::ray_tracing;
 use crate::scene;
 use crate::statistics;
@@ -17,7 +20,6 @@ use crate::debug_text;
 use crate::input::Button;
 use crate::input::Input;
 use crate::material::Material;
-use crate::movement::Movement;
 use crate::per_frame_data;
 use crate::task_graph::ComputeTaskBuilder;
 use crate::task_graph::VirtualImage;
@@ -34,6 +36,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::KeyCode;
 use winit::raw_window_handle::HasDisplayHandle;
 use winit::window::Window;
+use rapier3d::prelude::*;
 
 use crate::pipeline;
 use crate::skybox;
@@ -105,10 +108,15 @@ pub struct InternalApp {
     pub window: Arc<Window>,
     pub input: Input,    
     last_frame_cpu_cmd_record_duration: Duration,
-    movement: Movement,
     frame_count: u64,
     sun: vek::Vec3<f32>,
     args: crate::Args,
+
+    // physics
+    physics_world: PhysicsWorld,
+    player: Vehicle,
+    camera: Camera,
+    ticker: f32,
 }
 
 
@@ -220,9 +228,22 @@ impl InternalApp {
         let materials_buffer = buffer::create_buffer_gpu_with_flags_super(&ctx, materials.len() * size_of::<GpuMaterialInfo>(), "gpu materials buffer", vk::BufferUsageFlags::TRANSFER_DST);
         let debug_text = debug_text::DebugText::new(&ctx);
 
+        // The world owns every structure needed by the simulation.
+        let mut physics_world = PhysicsWorld::new();
+        physics_world.gravity = Vector::new(0.0, -9.81, 0.0);
+
+        /* Create the ground. */
+        physics_world.insert_collider(ColliderBuilder::cuboid(100.0, 5.0, 100.0), None);
+
+        let player = Vehicle::new(&mut physics_world);
+        let camera = Camera::new();
+
         Self {
+            ticker: 0f32,
             tlas,
             counters_of_various_types,
+
+            physics_world,
 
             // scene,
 
@@ -233,16 +254,14 @@ impl InternalApp {
             frame_count: 0,
             click_type: 0,
             input: Default::default(),
-            movement: Movement::new(),
+            player, camera,
             window,
             render_targets,
             skybox,
             was_resized: false,
             sun: vek::Vec3::new(1f32, 0.3f32,0.5f32).normalized(),
             debug_type: 0,
-
             stats_tracker: statistics::StatisticsTracker::new(),
-            
             args,
             wireframe: false,
             toggles_bitmask: 1u32 | 2u32,
@@ -276,7 +295,29 @@ impl InternalApp {
 
     pub unsafe fn pre_render(&mut self, delta: f32) -> ControlFlow<()> {
         let size = self.window.inner_size().cast::<f32>();
-        self.movement.update(&self.input, size.width / size.height, delta);
+
+        self.player.update_input(&self.input);
+
+        let physics_tick_delta = 1f32/60f32;
+        while self.ticker > physics_tick_delta {
+            self.ticker -= physics_tick_delta;
+            self.player.last_state = self.player.current_state.clone();
+            self.physics_world.step();
+            self.player.update_physics(&mut self.physics_world, physics_tick_delta);
+        }
+        
+        let interp = (self.ticker / physics_tick_delta).clamp(0f32, 1f32);
+        self.player.update_frame(interp, delta);
+
+        self.ticker += delta;
+        
+        self.camera.position = self.player.camera_position;
+        /*
+        self.camera.position = self.player.interpolated_position + vek::Vec3::<f32>::new(0f32, 1.7, 0f32);
+        */
+        self.camera.rotation = self.player.head_rotation_global;
+        self.camera.update_camera(size.width / size.height);
+
         if self.input.get_button(KeyCode::F5).pressed() {
             if self.window.fullscreen().is_none() {
                 self
@@ -323,7 +364,7 @@ impl InternalApp {
         }
 
         if self.input.get_button(Button::Keyboard(KeyCode::KeyK)).pressed() {
-            self.terrain.force_recompute();
+            self.terrain.force_recompute(&mut self.physics_world);
         }
 
 
@@ -332,7 +373,7 @@ impl InternalApp {
             // log::debug!("{:?}", report);
         }
         if self.input.get_button(Button::Mouse(MouseButton::Middle)).held() {
-            self.sun = self.movement.forward();
+            self.sun = self.camera.forward();
         }
         if self.input.get_button(Button::Keyboard(KeyCode::KeyQ)).pressed() {
             return ControlFlow::Break(());
@@ -528,12 +569,12 @@ impl InternalApp {
             }
         }
 
-        dbgtext_writeln!(&mut self.debug_text, "pos: {:.2}", self.movement.position);
+        dbgtext_writeln!(&mut self.debug_text, "pos: {:.2}", self.camera.position);
         dbgtext_writeln!(&mut self.debug_text, "debug type: {}", self.debug_type);
         dbgtext_writeln!(&mut self.debug_text, "click type: {}", self.click_type);
         dbgtext_writeln!(&mut self.debug_text, "toggles bitmask: {:#032b}", self.toggles_bitmask);
         dbgtext_writeln!(&mut self.debug_text, "wireframe: {}", self.wireframe);
-        dbgtext_writeln!(&mut self.debug_text, "updating frustum: {}", self.movement.update_frustum);
+        dbgtext_writeln!(&mut self.debug_text, "updating frustum: {}", self.camera.update_frustum);
 
         let report = self.context.allocator.lock().unwrap().generate_report();
         let capacity_bytes = ByteSize::b(report.total_capacity_bytes).display().iec();
@@ -598,19 +639,19 @@ impl InternalApp {
         
 
         let uniform_per_frame_data = pipeline::PerFrameUniformData {
-            view_matrix: self.movement.view_matrix,
-            projection_matrix: self.movement.proj_matrix,
-            view_projection_matrix: self.movement.proj_matrix * self.movement.view_matrix,
-            inv_view_matrix: self.movement.view_matrix.inverted(),
-            inv_projection_matrix: self.movement.proj_matrix.inverted(),
+            view_matrix: self.camera.view_matrix,
+            projection_matrix: self.camera.proj_matrix,
+            view_projection_matrix: self.camera.proj_matrix * self.camera.view_matrix,
+            inv_view_matrix: self.camera.view_matrix.inverted(),
+            inv_projection_matrix: self.camera.proj_matrix.inverted(),
             shadow_matrix,
             inv_shadow_matrix: shadow_matrix.inverted(),
             screen_resolution: size_f32,
-            position: self.movement.position.with_w(0f32),
-            forward: self.movement.forward().with_w(0f32),
+            position: self.camera.position.with_w(0f32),
+            forward: self.camera.forward().with_w(0f32),
             
             sun: self.sun.normalized().with_w(0f32),
-            camera_frustum_planes: self.movement.camera_frustum_planes,
+            camera_frustum_planes: self.camera.camera_frustum_planes,
             debug_type: self.debug_type,
             time: elapsed,
             toggles_bitmask: self.toggles_bitmask,
@@ -753,8 +794,8 @@ impl InternalApp {
         let dep = vk::DependencyInfo::default().buffer_memory_barriers(&buffer_memory_barriers).image_memory_barriers(&image_memory_barriers);
         device.cmd_pipeline_barrier2(cmd, &dep);
 
-        self.terrain.stuff(self.movement.position);
-        self.terrain.frame(ctx, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
+        self.terrain.stuff(self.player.current_state.position);
+        self.terrain.frame(&ctx, &mut self.physics_world, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
 
         let mut task_graph = crate::task_graph::TaskGraph::default();
 
@@ -892,7 +933,7 @@ impl InternalApp {
 
         let left = self.input.get_button(Button::Mouse(MouseButton::Left)).pressed();
         if left {
-            self.terrain.edit(self.movement.position + self.movement.forward());
+            self.terrain.edit(self.player.current_state.position);
         }
 
         let debug_type = self.debug_type;
@@ -1029,6 +1070,18 @@ impl InternalApp {
                 } 
                 model.render_instanced(cmd, &self.context.device, self.context.main_pipeline_layout, &instances, scratch_buffer);
                 */
+
+                let model = user.models.last().unwrap();
+
+                // render car
+                model.render_at(cmd, &ctx.device, ctx.main_pipeline_layout, &user.materials, (user.player.interpolated_state.position, user.player.interpolated_state.rotation), 1.0);
+                    
+                // render car wheels
+                for crate::vehicle::WheelState { position, rotation } in &user.player.interpolated_state.wheels {
+                    let base = user.player.interpolated_state.rotation;
+                    let local = vek::Quaternion::<f32>::rotation_z(-rotation);
+                    model.render_at(cmd, &ctx.device, ctx.main_pipeline_layout, &user.materials, (*position, base * local), 0.45);
+                }
             
                 
                 ctx.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *ctx.graphics_pipelines[RASTERIZED_CHUNKS]);
@@ -1054,6 +1107,7 @@ impl InternalApp {
             })
             .dispatch()
         );
+
 
         let bloom_image_mip_count = self.render_targets.bloom_image.mip_views.as_ref().unwrap().len() as u32;
         let bloom_pass = ComputeTaskBuilder::new()
