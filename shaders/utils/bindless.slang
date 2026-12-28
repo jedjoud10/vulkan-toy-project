@@ -8,6 +8,8 @@ public struct UniformThing {
     float4x4 inv_view_matrix;
     float4x4 inv_projection_matrix;
     float4x4 view_projection_matrix;
+    float4x4 shadow_matrix;
+    float4x4 inv_shadow_matrix;
     float2 screen_resolution;
     float2 padding;
     float4 position;
@@ -54,6 +56,7 @@ const static uint CLOUDS_STORAGE_IMAGE_IDX = 4;
 const static uint VOXEL_DENSITY_STORAGE_IMAGE_IDX = 5;
 const static uint FULLSCREEN_CLOUDS_STORAGE_IMAGE_IDX = 6;
 const static uint BAKED_CLOUDS_STORAGE_IMAGE_IDX = 7;
+const static uint SHADOW_CLOUDS_MAP_STORAGE_IMAGE_IDX = 8;
 
 const static uint SDF_TEXTURE_STORAGE_IMAGE_IDX = 5;
 const static uint SDF_TEXTURE2_STORAGE_IMAGE_IDX = 6;
@@ -84,6 +87,7 @@ const static uint AMBIENT_SKYBOX_SAMPLER_IMAGE_IDX = 1;
 const static uint CLOUDS_SAMPLER_IMAGE_IDX = 2;
 const static uint FULLSCREEN_CLOUDS_SAMPLED_IMAGE_IDX = 3;
 const static uint BAKED_CLOUDS_SAMPLED_IMAGE_IDX = 4;
+const static uint SHADOW_CLOUDS_MAP_SAMPLED_IMAGE_IDX = 5;
 
 const static uint SDF_TEXTURE_SAMPLED_IMAGE_IDX = 4;
 const static uint SDF_TEXTURE2_SAMPLED_IMAGE_IDX = 5;

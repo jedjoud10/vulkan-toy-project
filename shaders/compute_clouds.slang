@@ -27,7 +27,31 @@ void main(uint3 id: SV_DispatchThreadID) {
     rand_cloud_id_seed = id.xy;
 
     float4 colour = radiance2(ray_pos, ray_dir);
+
+    // colour.w is cloud opacity (1-transmittance)
+    if (colour.w > 0) {
+        colour.xyz /= colour.w;
+    }
+
     clouds_image.Store(id.xy, saturate(colour));
+}
+
+[shader("compute")]
+[numthreads(4, 4, 1)]
+void shadow(uint3 id: SV_DispatchThreadID, uniform float4x4 matrix) {
+    uniforms = load_per_frame_uniforms();
+
+    float2 uvs = (id.xy / 256.0);
+    uvs = uvs * 2.0 - 1.0;
+
+    float4 ray_start = mul(float4(uvs, 1, 1), uniforms.inv_shadow_matrix);
+    ray_start.xyz /= ray_start.w;
+
+    float4 colour = radiance2(ray_start.xyz, -uniforms.sun.xyz);
+
+    float inv_transmittance = 1-colour.w*0.7;
+
+    storage_images[SHADOW_CLOUDS_MAP_STORAGE_IMAGE_IDX].Store(id.xy, inv_transmittance);
 }
 
 [Differentiable]

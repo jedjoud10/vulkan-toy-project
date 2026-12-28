@@ -176,7 +176,11 @@ float3 get_sun_shadow(float3 world, float3 normal, float3 sun) {
 
     // let clouds_shadow = 1-clouds(randomized_sun_direction, world).a;
     // let clouds_shadow = 1 - radiance2(world, sun).w;
-    let clouds_shadow = 1;
+    float4 ndc_clouds_shadow = mul(float4(world, 1), uniforms.shadow_matrix);
+    ndc_clouds_shadow.xy /= ndc_clouds_shadow.w;
+    float2 clouds_shadow_uv = ndc_clouds_shadow.xy * 0.5 + 0.5;
+    let clouds_shadow = sampled_images[SHADOW_CLOUDS_MAP_SAMPLED_IMAGE_IDX].Sample(samplers[LINEAR_CLAMPED_SAMPLER_IDX], clouds_shadow_uv).x;
+    // let clouds_shadow = 1;
     if (clouds_shadow == 0) {
 		return 0.0;
 	}
@@ -217,10 +221,11 @@ public float3 radiance_sun(
 }
 
 public float3 lighting2(
-	PbrSurfaceData surface,
-	CameraData camera,
-	SunData light,
+    PbrSurfaceData surface,
+    CameraData camera,
+    SunData light,
 ) {
+    uniforms = load_per_frame_uniforms();
 	float3 radiance = radiance_sun(surface, camera, light);
 
 	// IBL diffuse term

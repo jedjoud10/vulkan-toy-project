@@ -393,6 +393,8 @@ impl InternalApp {
         storage_images_allocator.push(chunk_generation.readback_voxel_image.image_view);
         storage_images_allocator.push(self.render_targets.clouds_image.view);
         storage_images_allocator.push(self.skybox.baked_clouds_image.view);
+        storage_images_allocator.push(self.skybox.shadow_cloud_map_image.view);
+        
         
                 
         // add bloom storage image views
@@ -412,6 +414,8 @@ impl InternalApp {
         sampled_images_allocator.push(self.skybox.clouds_image_view);
         sampled_images_allocator.push(self.render_targets.clouds_image.view);
         sampled_images_allocator.push(self.skybox.baked_clouds_image.view);
+        sampled_images_allocator.push(self.skybox.shadow_cloud_map_image.view);
+        
         
         let rendered_image_sampler_index = sampled_images_allocator.push(self.render_targets.rendered_image.view);
         
@@ -577,6 +581,20 @@ impl InternalApp {
 
         let size_f32 = size.map(|x| x as f32);
 
+        let shadow_size = 5000f32;
+
+        let shadow_orthographic_projection = vek::Mat4::orthographic_rh_no(vek::FrustumPlanes {
+            left: -shadow_size,
+            right: shadow_size,
+            bottom: -shadow_size,
+            top: shadow_size,
+            near: -10000f32,
+            far: 10000f32,
+        });
+
+        let shadow_view_projection: vek::Mat4<f32> = vek::Mat4::look_at_rh(vek::Vec3::<f32>::zero(), self.sun, vek::Vec3::<f32>::unit_y());
+    
+        let shadow_matrix = shadow_orthographic_projection * shadow_view_projection;
         
 
         let uniform_per_frame_data = pipeline::PerFrameUniformData {
@@ -585,6 +603,8 @@ impl InternalApp {
             view_projection_matrix: self.movement.proj_matrix * self.movement.view_matrix,
             inv_view_matrix: self.movement.view_matrix.inverted(),
             inv_projection_matrix: self.movement.proj_matrix.inverted(),
+            shadow_matrix,
+            inv_shadow_matrix: shadow_matrix.inverted(),
             screen_resolution: size_f32,
             position: self.movement.position.with_w(0f32),
             forward: self.movement.forward().with_w(0f32),
@@ -746,6 +766,7 @@ impl InternalApp {
         let virtual_rendered_bloom = VirtualImage("bloom");
         let virtual_clouds_render_target = VirtualImage("clouds-render-target");
         let virtual_baked_clouds_image = VirtualImage("baked-clouds");
+        let virtual_clouds_shadow_map_image = VirtualImage("clouds-shadow-map");
         
         let virtual_depth_image = VirtualImage("depth");
 
@@ -849,6 +870,25 @@ impl InternalApp {
             .dispatch()
         );
 
+        let sun = self.sun;
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(virtual_clouds_shadow_map_image)
+            .read(virtual_baked_clouds_image)
+            .debug_name("volumetric clouds shadow-map pass")
+            .set_function(move |ctx, fif, virtualized, _| unsafe {
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["shadow"],
+                );
+
+                let group_size = 4;
+                ctx.device.cmd_dispatch(fif.cmd, crate::skybox::SHADOW_CLOUD_MAP_RESOLUTION.div_ceil(group_size), crate::skybox::SHADOW_CLOUD_MAP_RESOLUTION.div_ceil(group_size), 1);
+            
+            })
+            .dispatch()
+        );
+
 
         let left = self.input.get_button(Button::Mouse(MouseButton::Left)).pressed();
         if left {
@@ -865,6 +905,7 @@ impl InternalApp {
             .shader_read(virtual_ambient_skybox_resource)
             .shader_read(virtual_clouds_resource)
             .shader_read(virtual_skybox_resource)
+            .shader_read(virtual_clouds_shadow_map_image)
             .attachment_write(virtual_rendered_image, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
             .attachment_write(virtual_depth_image, vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
             .debug_name("opaque pass")
@@ -1200,6 +1241,8 @@ impl InternalApp {
         let virtual_buffers = HashMap::new();
         let mut virtual_images = HashMap::<VirtualImage, crate::task_graph::PhysicalImage>::new();
         virtual_images.insert(virtual_baked_clouds_image, self.skybox.baked_clouds_image.to_physical_image());
+        virtual_images.insert(virtual_clouds_shadow_map_image, self.skybox.shadow_cloud_map_image.to_physical_image());
+        
         virtual_images.insert(virtual_clouds_resource, crate::task_graph::PhysicalImage { image: self.skybox.clouds_image.image, subresource_range: clouds_subresource_range, image_view: self.skybox.clouds_image_view });
         virtual_images.insert(virtual_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.skybox_image.image, subresource_range: skybox_subresource_range, image_view: self.skybox.skybox_image_view });
         virtual_images.insert(virtual_ambient_skybox_resource, crate::task_graph::PhysicalImage { image: self.skybox.ambient_skybox_image.image, subresource_range: skybox_subresource_range, image_view: self.skybox.ambient_skybox_image_view });
@@ -1358,7 +1401,7 @@ pub fn create_pipeline_create_settings(
         file_name_without_extension: RASTERIZED_MS_GENERATED_GRASS_SPV,
     }, pipeline::PipelineCreateSettings {
         pipeline_debug_name: "clouds fullscreen",
-        wtf_kind_of_pipeline_is_this: pipeline::PipelineCreateType::Compute { entry_points: &["main", "bake"] },
+        wtf_kind_of_pipeline_is_this: pipeline::PipelineCreateType::Compute { entry_points: &["main", "bake", "shadow"] },
         spec_constants: Some(spec_constants.clone()),
         file_name_without_extension: COMPUTE_FULLSCREEN_CLOUDS,
     }];

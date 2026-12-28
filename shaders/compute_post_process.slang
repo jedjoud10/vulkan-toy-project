@@ -114,7 +114,7 @@ void composite(uint3 id: SV_DispatchThreadID) {
     }
 
     float4 composited_colour = rendered_colour;
-    
+
     if (rendered_colour.w == 0) {
         composited_colour = lerp(composited_colour, sampled_clouds, sampled_clouds.w);
     }

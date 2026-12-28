@@ -9,6 +9,8 @@ pub struct Skybox {
     pub ambient_skybox_image: crate::texture::Texture,
     pub clouds_image: crate::texture::Texture,
     pub baked_clouds_image: crate::texture::Texture,
+    pub shadow_cloud_map_image: crate::texture::Texture,
+    
 
 
     pub skybox_image_view: vk::ImageView,
@@ -24,6 +26,7 @@ impl Skybox {
         self.clouds_image.destroy(device, allocator);
         self.ambient_skybox_image.destroy(device, allocator);
         self.baked_clouds_image.destroy(device, allocator);
+        self.shadow_cloud_map_image.destroy(device, allocator);
 
         device.destroy_image_view(self.skybox_image_view, None);
         device.destroy_image_view(self.skybox_array_image_view, None);
@@ -39,6 +42,7 @@ pub const AMBIENT_SKYBOX_RESOLUTION: u32 = 16;
 pub const SKYBOX_RESOLUTION: u32 = 256;
 pub const CLOUDS_RESOLUTION: u32 = 512;
 pub const BAKED_CLOUDS_RESOLUTION: u32 = 64;
+pub const SHADOW_CLOUD_MAP_RESOLUTION: u32 = 256;
 
 const FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 
@@ -75,6 +79,24 @@ pub unsafe fn create_skybox(
         },
         "baked-clouds",
         vk::ImageType::TYPE_3D,
+        None,
+        None,
+        false,
+        vk::ImageAspectFlags::COLOR,
+        vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::HOST_TRANSFER_EXT,
+        vk::ImageCreateFlags::empty(),
+    );
+
+    let shadow_cloud_map_image = crate::texture::create_texture2(
+        ctx,
+        vk::Format::R8_UNORM,
+        vk::Extent3D {
+            width: SHADOW_CLOUD_MAP_RESOLUTION,
+            height: SHADOW_CLOUD_MAP_RESOLUTION,
+            depth: 1,
+        },
+        "shadow-cloud-map",
+        vk::ImageType::TYPE_2D,
         None,
         None,
         false,
@@ -210,7 +232,7 @@ pub unsafe fn create_skybox(
         .unwrap();
 
     Skybox {
-
+        shadow_cloud_map_image,
         skybox_image_view,
         skybox_array_image_view,
         clouds_image_view,
