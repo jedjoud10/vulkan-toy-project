@@ -655,8 +655,6 @@ impl InnerGraphicsContext {
             .queue_present(self.queue, &present_info)
             .unwrap();
 
-
-        info.per_frame_data.timeline_value = signal_value;
         self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
         
         *frame_count += 1;

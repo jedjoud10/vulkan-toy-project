@@ -20,7 +20,6 @@ pub struct PerFrameData {
     pub present_complete_semaphore: Option<vk::Semaphore>,
     pub timeline_semaphore: TimelineSemaphore,
     pub other_data: HashMap<TypeId, Box<dyn Any + Sync + Send + 'static>>,
-    pub timeline_value: u64,
 }
 
 impl PerFrameData {
@@ -66,7 +65,6 @@ impl PerFrameData {
         
         Self {
             timeline_semaphore,
-            timeline_value: 0,
             present_complete_semaphore,
             end_fence,
             cmd,
