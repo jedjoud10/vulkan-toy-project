@@ -76,6 +76,8 @@ macro_rules! dbgtext_writeln {
     };
 }
 
+type CurrentPlayer = Player;
+
 pub struct InternalApp {
     context: crate::context::GraphicsContext,
 
@@ -114,7 +116,7 @@ pub struct InternalApp {
 
     // physics
     physics_world: PhysicsWorld,
-    player: Vehicle,
+    player: CurrentPlayer,
     camera: Camera,
     ticker: f32,
 }
@@ -235,7 +237,7 @@ impl InternalApp {
         /* Create the ground. */
         physics_world.insert_collider(ColliderBuilder::cuboid(100.0, 5.0, 100.0), None);
 
-        let player = Vehicle::new(&mut physics_world);
+        let player = CurrentPlayer::new(&mut physics_world);
         let camera = Camera::new();
 
         Self {
@@ -1073,6 +1075,7 @@ impl InternalApp {
 
                 let model = user.models.last().unwrap();
 
+                /*
                 // render car
                 model.render_at(cmd, &ctx.device, ctx.main_pipeline_layout, &user.materials, (user.player.interpolated_state.position, user.player.interpolated_state.rotation), 1.0);
                     
@@ -1082,6 +1085,7 @@ impl InternalApp {
                     let local = vek::Quaternion::<f32>::rotation_z(-rotation);
                     model.render_at(cmd, &ctx.device, ctx.main_pipeline_layout, &user.materials, (*position, base * local), 0.45);
                 }
+                */
             
                 
                 ctx.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, *ctx.graphics_pipelines[RASTERIZED_CHUNKS]);

@@ -5,13 +5,27 @@ use vek::Clamp;
 use winit::keyboard::KeyCode;
 use rapier3d::{control::{CharacterLength, DynamicRayCastVehicleController, KinematicCharacterController, WheelTuning}, prelude::*};
 
+#[derive(Clone, Default)]
+pub struct PlayerState {
+    pub position: vek::Vec3<f32>,
+}
+
+impl PlayerState {
+    fn interpolate(a: &PlayerState, b: &PlayerState, t: f32) -> PlayerState {
+        PlayerState {
+            position: vek::Vec3::<f32>::lerp(a.position, b.position, t),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Player {
-    pub position: vek::Vec3<f32>,
-    pub last_position: vek::Vec3<f32>,
-    pub interpolated_position: vek::Vec3<f32>,
-    
+    pub camera_position: vek::Vec3<f32>,
+
+    pub last_state: PlayerState,
+    pub current_state: PlayerState,
+    pub interpolated_state: PlayerState,
+        
     pub body_rotation: vek::Quaternion<f32>,
     pub head_rotation_local: vek::Quaternion<f32>,
     pub head_rotation_global: vek::Quaternion<f32>,
@@ -23,13 +37,14 @@ pub struct Player {
     grounded_last_frame: bool,
 
     local_velocity: vek::Vec2<f32>,
+    vertical_velocity: f32,
     jump_bufferred: bool,
 }
 
 impl Player {
     pub fn new(physics_world: &mut rapier3d::prelude::PhysicsWorld) -> Self {        
         let (ball_body_handle, _) = physics_world.insert(
-            RigidBodyBuilder::kinematic_velocity_based().translation(Vector::new(0.0, 95.0, 0.0)),
+            RigidBodyBuilder::kinematic_velocity_based().translation(Vector::new(0.0, 195.0, 0.0)),
             ColliderBuilder::ball(2.0).restitution(0.3),
         );
         let mut character = KinematicCharacterController::default();
@@ -46,7 +61,7 @@ impl Player {
         self.local_velocity = vek::Vec2::<f32>::zero();
 
         let sprinting = input.get_button(KeyCode::ShiftLeft).held();
-        let speed = if sprinting { 50.0 } else { 2.0 };
+        let speed = if sprinting { 50.0 } else { 6.0 };
 
         self.local_velocity.y = input.create_axis(KeyCode::KeyW, KeyCode::KeyS);
         self.local_velocity.x = input.create_axis(KeyCode::KeyA, KeyCode::KeyD);
@@ -61,12 +76,14 @@ impl Player {
         self.body_rotation = vek::Quaternion::rotation_y(self.summed_mouse.x);
         self.head_rotation_global = self.body_rotation * self.head_rotation_local;
 
+        if input.get_button(KeyCode::Space).pressed() {
+            self.jump_bufferred = true;
+        }
+
         self.local_velocity = self.local_velocity * speed;
     }
 
     pub fn update_physics(&mut self, physics_world: &mut rapier3d::prelude::PhysicsWorld, physics_delta: f32) {
-        self.last_position = self.position;
-
         let rot = vek::Mat4::from(self.body_rotation);
         let forward = rot.mul_direction(-vek::Vec3::unit_z());
         let right = rot.mul_direction(vek::Vec3::unit_x());
@@ -79,17 +96,21 @@ impl Player {
 
         // apply gravity
         if !self.grounded_last_frame {
-            velocity.y -= 20.5f32;
+            self.vertical_velocity -= 4900.0f32 * physics_delta;
+        } else {
+            self.vertical_velocity = 0f32;
         }
 
+        
         // jump
         if self.jump_bufferred {
             if self.grounded_last_frame {
-                velocity.y = 80f32;
+                self.vertical_velocity = 1000f32;
             }
             self.jump_bufferred = false;
         }
-
+        
+        velocity.y += self.vertical_velocity * physics_delta;
         
         let shape = rapier3d::parry::shape::Capsule::new(glam::Vec3::ZERO, glam::Vec3::Y, 0.2);
         let filter = QueryFilter::default()
@@ -115,12 +136,13 @@ impl Player {
         // update stored position 
         let v1 = body.position().translation;
         let v2 = vek::Vec3::<f32>::new(v1.x, v1.y, v1.z);
-        self.position = v2;
-
+        self.current_state = PlayerState { position: v2 };
         self.grounded_last_frame = corrected.grounded;
     }
-
-    pub fn update_frame(&mut self, interpolation_factor: f32) {
-        self.interpolated_position = vek::Vec3::lerp(self.last_position, self.position, interpolation_factor);
+    
+    pub fn update_frame(&mut self, interpolation_factor: f32, delta: f32) {
+        self.interpolated_state = PlayerState::interpolate(&self.last_state, &self.current_state, interpolation_factor);
+        let height = 1.7f32;
+        self.camera_position = self.interpolated_state.position + vek::Vec3::new(0f32, height, 0f32);
     }
 }

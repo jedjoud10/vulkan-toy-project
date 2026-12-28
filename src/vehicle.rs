@@ -64,9 +64,11 @@ impl Vehicle {
                         
         // The tuning shared by the wheels: the suspension and the grip.
         let tuning = WheelTuning {
-            suspension_stiffness: 50.0,
-            suspension_damping: 6.0,
+            suspension_stiffness: 25.0,
+            suspension_damping: 12.0,
             max_suspension_travel: 1f32,
+            side_friction_stiffness: 0.8f32,
+            friction_slip: 1f32,
             ..WheelTuning::default()
         };      
 
@@ -115,8 +117,8 @@ impl Vehicle {
         self.summed_mouse.y = (self.summed_mouse.y).clamp(-f32::pi() * 0.5f32, f32::pi() * 0.5f32);
         let head_rotation_local = vek::Quaternion::rotation_x(-self.summed_mouse.y);
         let body_rotation = vek::Quaternion::rotation_y(-self.summed_mouse.x);
-        self.head_rotation_global = body_rotation * head_rotation_local;
-
+        // self.head_rotation_global = body_rotation * head_rotation_local;
+        self.head_rotation_global = self.interpolated_state.rotation * (body_rotation * head_rotation_local);
         self.camera_orbit_distance += input.get_axis(Axis::Mouse(MouseAxis::ScrollDelta));
         self.camera_orbit_distance = self.camera_orbit_distance.clamp(5f32, 500f32);
 
@@ -130,8 +132,8 @@ impl Vehicle {
         // its wheels. Here the two front wheels are the driving and steering ones.
         let wheels = vehicle.wheels_mut();
 
-        let force = 2500f32;
-        let braking_force = 100f32;
+        let force = 1000f32;
+        let braking_force = 50f32;
         
         let steering_strength = -0.4f32;
 

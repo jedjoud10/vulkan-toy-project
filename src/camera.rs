@@ -17,7 +17,7 @@ pub struct Snapshot {
 }
 
 fn default_fov() -> f32 {
-    80f32
+    110f32
 }
 
 pub fn horizontal_to_vertical(hfov: f32, ratio: f32) -> f32 {
