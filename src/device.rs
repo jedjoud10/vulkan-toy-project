@@ -1,4 +1,5 @@
 
+use std::any::TypeId;use std::collections::HashMap;
 use std::marker::PhantomData;
 
 use lye::vk::{self, TaggedStructure};
@@ -7,9 +8,85 @@ use crate::others;
 use crate::swapchain::SurfaceType;
 use vk::*;
 
-macro_rules! impl_extended_feature {
+
+macro_rules! impl_check_niceties_and_required {
     ($i:ident, $($required:ident)*, $($niceties:ident)*) => {
-        impl ExtendedFeature for $i<'_> {
+        fn check_required(&self) -> bool {
+            $(
+                {
+                    let feature_name = stringify!($required);
+                    let super_feature_name = stringify!($i); // super feature, featuring the creature. larry.
+
+                    if self.$required == 1 {
+                        log::info!("required feature '{}' supported", feature_name);
+                    } else {
+                        log::error!("required feature '{}' of features '{}' not supported", feature_name, super_feature_name);
+                        return false;
+                    }
+                }
+
+            )*
+
+            true
+        }
+
+        fn check_niceties(&self) {
+            $(
+                {
+                    let feature_name = stringify!($niceties);
+                    let super_feature_name = stringify!($i); // super feature, featuring the creature. larry.
+
+                    if self.$niceties == 1 {
+                        log::info!("nice-to-have feature '{}' supported", feature_name);
+                    } else {
+                        log::warn!("nice-to-have feature '{}' of features '{}' not supported", feature_name, super_feature_name);
+                    }
+                }
+
+            )*
+        }
+    };
+}
+
+
+
+macro_rules! impl_extended_feature_inner_without_lifetime {
+    ($i:ident, $($required:ident)*, $($niceties:ident)*) => {
+        impl ExtendedFeature for $i {
+            fn clone(&self) -> Box<dyn ExtendedFeature> {
+                Box::new(
+                    $i {
+                        $(
+                            $required: self.$required,
+                        )*
+                    
+                        $(
+                            $niceties: self.$niceties,
+                        )*
+
+                        ..Default::default()
+                    }
+                )
+            }
+            
+            fn stringified_name(&self) -> &'static str {
+                stringify!($i)
+            }
+
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+
+            impl_check_niceties_and_required!($i, $($required)*, $($niceties)*);
+        }
+    };
+}
+
+
+macro_rules! impl_extended_feature_inner_with_lifetime {
+    ($i:ident, $($required:ident)*, $($niceties:ident)*) => {
+        impl ExtendedFeature for $i<'static> {
             fn clone(&self) -> Box<dyn ExtendedFeature> {
                 Box::new(
                     $i::<'static> {
@@ -30,59 +107,59 @@ macro_rules! impl_extended_feature {
                 )
             }
 
-            fn check_required(&self) -> bool {
-                $(
-                    {
-                        let feature_name = stringify!($required);
-                        let super_feature_name = stringify!($i); // super feature, featuring the creature. larry.
-
-                        if self.$required == 1 {
-                            log::info!("required feature '{}' supported", feature_name);
-                        } else {
-                            log::error!("required feature '{}' of features '{}' not supported", feature_name, super_feature_name);
-                            return false;
-                        }
-                    }
-
-                )*
-
-                true
+            fn stringified_name(&self) -> &'static str {
+                stringify!($i)
             }
 
-            fn check_niceties(&self) {
-                $(
-                    {
-                        let feature_name = stringify!($niceties);
-                        let super_feature_name = stringify!($i); // super feature, featuring the creature. larry.
-
-                        if self.$niceties == 1 {
-                            log::info!("nice-to-have feature '{}' supported", feature_name);
-                        } else {
-                            log::warn!("nice-to-have feature '{}' of features '{}' not supported", feature_name, super_feature_name);
-                        }
-                    }
-
-                )*
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
             }
 
-            fn extend_physical_device_features_2<'pdf2i, 's: 'pdf2i>(&'s mut self, features: &mut vk::PhysicalDeviceFeatures2<'pdf2i>)  {
-                *features = features.push(self);
-            }
-
-            fn extend_device_create_info<'dcii, 's: 'dcii>(&'s mut self, device_create_info: &mut vk::DeviceCreateInfo<'dcii>)  {
-                *device_create_info = device_create_info.push(self);
-            }
+            impl_check_niceties_and_required!($i, $($required)*, $($niceties)*);
         }
     };
 }
 
-pub trait ExtendedFeature: for<'a> Extends<vk::PhysicalDeviceFeatures2<'a>> {
+macro_rules! impl_extended_feature {
+    ($i:ident, $($required:ident)*, $($niceties:ident)*) => {
+        
+        impl<'a> ExtendsFeaturesInner<'a> for $i<'static> {
+            fn extend_physical_device_features_2<'pdf2i, 's: 'pdf2i>(&'s mut self, features: &mut vk::PhysicalDeviceFeatures2<'pdf2i>) where 'a: 'pdf2i {
+                assert!(self.p_next.is_null());
+                *features = features.push(self);
+            }
+        
+            fn extend_device_create_info<'dcii, 's: 'dcii>(&'s mut self, device_create_info: &mut vk::DeviceCreateInfo<'dcii>) where 'a: 'dcii {
+                assert!(self.p_next.is_null());
+                *device_create_info = device_create_info.push(self);
+            }
+        }
+
+        impl_extended_feature_inner_with_lifetime!($i, $($required)*, $($niceties)*);
+    };
+}
+
+pub trait ExtendsFeaturesInner<'a> {
+    fn extend_physical_device_features_2<'pdf2i, 's: 'pdf2i>(&'s mut self, features: &mut vk::PhysicalDeviceFeatures2<'pdf2i>) where 'a: 'pdf2i {}
+    fn extend_device_create_info<'dcii, 's: 'dcii>(&'s mut self, device_create_info: &mut vk::DeviceCreateInfo<'dcii>) where 'a: 'dcii {}
+}
+
+impl<'a> ExtendsFeaturesInner<'a> for vk::PhysicalDeviceFeatures {
+    fn extend_physical_device_features_2<'pdf2i, 's: 'pdf2i>(&'s mut self, features: &mut vk::PhysicalDeviceFeatures2<'pdf2i>) where 'a: 'pdf2i {
+        features.features = *self;
+    }
+
+    fn extend_device_create_info<'dcii, 's: 'dcii>(&'s mut self, device_create_info: &mut vk::DeviceCreateInfo<'dcii>) where 'a: 'dcii {
+        *device_create_info = device_create_info.enabled_features(self);
+    }
+}
+
+pub trait ExtendedFeature: ExtendsFeaturesInner<'static> {
     fn clone(&self) -> Box<dyn ExtendedFeature>;
+    fn stringified_name(&self) -> &'static str;
+    fn as_any(&self) -> &dyn std::any::Any;
     fn check_required(&self) -> bool;
-    fn check_niceties(&self);
-    fn extend_physical_device_features_2<'pdf2i, 's: 'pdf2i>(&'s mut self, features: &mut vk::PhysicalDeviceFeatures2<'pdf2i>) {}
-    fn extend_device_create_info<'dcii, 's: 'dcii>(&'s mut self, device_create_info: &mut vk::DeviceCreateInfo<'dcii>) {}
-    
+    fn check_niceties(&self);    
 }
 
 // robustness?
@@ -102,62 +179,96 @@ impl_extended_feature!(PhysicalDeviceVulkan12Features, storage_buffer8_bit_acces
 impl_extended_feature!(PhysicalDeviceVulkan13Features, synchronization2 maintenance4 dynamic_rendering robust_image_access,);
 impl_extended_feature!(PhysicalDeviceVulkan14Features, host_image_copy,);
 
+impl_extended_feature_inner_without_lifetime!(PhysicalDeviceFeatures,
+    shader_int16
+    shader_int64
+    multi_draw_indirect
+    sparse_residency_image3_d
+    sparse_binding
+    sparse_residency_buffer
+    
+    fill_mode_non_solid
+    
+    pipeline_statistics_query
+    sampler_anisotropy
+    robust_buffer_access
+    shader_float64
+,);
+
 pub struct Intermediates {
-    pub features: Vec<Box<dyn ExtendedFeature>>,
+    pub base_features: PhysicalDeviceFeatures,
+    pub features: HashMap<TypeId, Box<dyn ExtendedFeature>>,
+}
+
+impl Intermediates {
+    pub fn new() -> Self {
+        Self {
+            base_features: Default::default(),
+            features: Default::default(),
+        }
+    }
+
+    pub fn insert_default<T: ExtendedFeature + Default + 'static>(&mut self) {
+        self.features.insert(TypeId::of::<T>(), Box::new(T::default()));
+    }
+
+    pub fn insert<T: ExtendedFeature + 'static>(&mut self, value: T) {
+        self.features.insert(TypeId::of::<T>(), Box::new(value));
+    }
+
+    pub fn get<T: ExtendedFeature + 'static>(&self) -> Option<&T> {
+        self.features.get(&TypeId::of::<T>()).map(|boxed| boxed.as_any().downcast_ref::<T>().unwrap())
+    }
+    
+    fn check_required(&self) -> Option<()> {
+        for (_, feature) in self.features.iter() {
+            if !feature.check_required() {
+                return None;
+            }
+
+            feature.check_niceties();
+        }
+
+        Some(())
+    }
 }
 
 pub unsafe fn get_physical_device_features_and_check(instance: &lye::Instance, physical_device: vk::PhysicalDevice) -> Option<Intermediates> {
     let mut physical_device_features = vk::PhysicalDeviceFeatures2::default();
     
-    let mut features = Vec::<Box<dyn ExtendedFeature>>::new();
+    let mut intermediates = Intermediates::new();
+    
+    intermediates.insert_default::<vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV>();
+    intermediates.insert_default::<vk::PhysicalDeviceShaderClockFeaturesKHR>();
+    intermediates.insert_default::<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT>();
+    intermediates.insert_default::<vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT>();
+    intermediates.insert_default::<vk::PhysicalDeviceMeshShaderFeaturesEXT>();
+    intermediates.insert_default::<vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT>();
+    intermediates.insert_default::<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
+    intermediates.insert_default::<vk::PhysicalDeviceRayQueryFeaturesKHR>();
+    intermediates.insert_default::<vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR>();
+    intermediates.insert_default::<vk::PhysicalDeviceVulkan11Features>();
+    intermediates.insert_default::<vk::PhysicalDeviceVulkan12Features>();
+    intermediates.insert_default::<vk::PhysicalDeviceVulkan13Features>();
+    intermediates.insert_default::<vk::PhysicalDeviceVulkan14Features>();
+    intermediates.insert_default::<vk::PhysicalDeviceRobustness2FeaturesEXT>();
 
-    features.push(Box::new(vk::PhysicalDeviceComputeShaderDerivativesFeaturesNV::default()));
-    features.push(Box::new(vk::PhysicalDeviceShaderClockFeaturesKHR::default()));
-    features.push(Box::new(vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT::default()));
-    features.push(Box::new(vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default()));
-    features.push(Box::new(vk::PhysicalDeviceMeshShaderFeaturesEXT::default()));
-    features.push(Box::new(vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT::default()));
-    features.push(Box::new(vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default()));
-    features.push(Box::new(vk::PhysicalDeviceRayQueryFeaturesKHR::default()));
-    features.push(Box::new(vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR::default()));
-    features.push(Box::new(vk::PhysicalDeviceVulkan11Features::default()));
-    features.push(Box::new(vk::PhysicalDeviceVulkan12Features::default()));
-    features.push(Box::new(vk::PhysicalDeviceVulkan13Features::default()));
-    features.push(Box::new(PhysicalDeviceVulkan14Features::default()));
-
-
-    features.push(Box::new(PhysicalDeviceRobustness2FeaturesEXT::default()));
-
-    for feature in features.iter_mut() {
+    for (_, feature) in intermediates.features.iter_mut() {
+        dbg!(feature.stringified_name());
         feature.extend_physical_device_features_2(&mut physical_device_features);
     }
 
     instance.get_physical_device_features2(physical_device, &mut physical_device_features);
 
-    let physical_device_base_features_supported = 
-        physical_device_features.features.shader_int16 == 1 &&
-        physical_device_features.features.multi_draw_indirect == 1 &&
-        physical_device_features.features.shader_int64 == 1 &&
-        physical_device_features.features.sparse_binding == 1 &&
-        physical_device_features.features.fill_mode_non_solid == 1 &&
-        physical_device_features.features.sparse_residency_image3_d == 1 &&
-        physical_device_features.features.pipeline_statistics_query == 1 &&
-        physical_device_features.features.sampler_anisotropy == 1 &&
-        physical_device_features.features.robust_buffer_access == 1 &&
-        physical_device_features.features.shader_float64 == 1;
+    let base_features = physical_device_features.features;
+    let physical_device_base_features_supported = base_features.check_required();
 
     // we are running on a modern version of vulkan, these should be enabled by default by now...
     assert!(physical_device_base_features_supported);
 
-    for feature in features.iter() {
-        if !feature.check_required() {
-            return None;
-        }
+    intermediates.check_required()?;
 
-        feature.check_niceties();
-    }
-
-    Some(Intermediates { features })
+    Some(intermediates)
 }
 
 pub unsafe fn create_device_and_queue(
@@ -179,17 +290,7 @@ pub unsafe fn create_device_and_queue(
         .queue_family_index(queue_family_index);
     let queue_create_infos = [queue_create_info];
 
-    let device_features_base = vk::PhysicalDeviceFeatures::default()
-        .multi_draw_indirect(true)
-        .shader_int16(true)
-        .shader_int64(true)
-        .sparse_binding(true)
-        .sparse_residency_image3_d(true)
-        .fill_mode_non_solid(true)
-        .pipeline_statistics_query(true)
-        .sampler_anisotropy(true)
-        .robust_buffer_access(true)
-        .shader_float64(true);
+    let device_features_base = intermediates.base_features;
 
     let mut device_extension_names = vec![        
         // host / device
@@ -209,7 +310,7 @@ pub unsafe fn create_device_and_queue(
         lye::ext::shader_atomic_float::NAME,
         lye::khr::shader_draw_parameters::NAME,
         lye::ext::extended_dynamic_state3::NAME,
-        c"VK_KHR_compute_shader_derivatives",         // TODO: remove when ash vk1.4
+        lye::khr::compute_shader_derivatives::NAME,
 
         // ray tracing extensions
         lye::khr::ray_tracing_position_fetch::NAME,
@@ -231,8 +332,11 @@ pub unsafe fn create_device_and_queue(
         .enabled_features(&device_features_base)
         .queue_create_infos(&queue_create_infos);
 
-    
-    let mut cloned = intermediates.features.into_iter().map(|x| x.clone()).collect::<Vec<_>>();
+
+    // NOTE: we HAVE to do this clone over here
+    // something something "p_next pointer of each given extension must be null" and our clone function just copies it but makes sure the ptr is set to null
+    // the clone function also only keeps the enabled fields of `required` and `niceties`, so the we will not try to enable features that we don't want or require 
+    let mut cloned = intermediates.features.into_iter().map(|(_, x)| x.clone()).collect::<Vec<_>>();
     for feature in cloned.iter_mut() {
         feature.extend_device_create_info(&mut device_create_info);
     }
