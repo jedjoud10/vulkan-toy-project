@@ -155,7 +155,7 @@ impl InternalApp {
         let context_settings = crate::context::ContextSettings {
             log_alloc_leaks_on_shutdown: args.log_alloc_leaks,
             pipeline_settings: create_pipeline_create_settings(args.readback_performance_queries, args.downscale_factor),
-            frames_in_flight: 3,
+            frames_in_flight: args.frames_in_flight,
         };
 
         let mut ctx = crate::context::GraphicsContext::new(surface_settings, context_settings);
