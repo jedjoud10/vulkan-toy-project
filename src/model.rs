@@ -2,7 +2,7 @@ use lye::vk;
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::Allocator;
 
-use crate::{buffer, context::GraphicsContext, material::Material, others, ray_tracing};
+use crate::{assets, buffer, context::GraphicsContext, material::Material, others, ray_tracing};
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -30,7 +30,7 @@ pub struct Model {
 
 impl Model {
     pub unsafe fn new(position: vek::Vec3<f32>, name: &str, ctx: &GraphicsContext, material_index: u32, cmd: vk::CommandBuffer, writer: &mut buffer::ScratchBuffer) -> Self {
-        let obj_model_bytes = others::load_model(name).unwrap();
+        let obj_model_bytes = assets::load_model(name).unwrap();
         let obj = obj::load_obj::<obj::TexturedVertex, &[u8], u32>(&obj_model_bytes).unwrap();
 
         let mut positions = Vec::<vek::Vec3<f32>>::new();

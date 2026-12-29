@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::atomic::AtomicU64};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use lye::{TaggedStructure, vk};
@@ -117,58 +117,6 @@ pub unsafe fn find_appropriate_queue_family_index(
         .unwrap()
 }
 
-// https://github.com/pannapudi/myndgera/blob/main/src/vulkan/mod.rs
-pub struct TimelineSemaphore {
-    inner: vk::Semaphore,
-    value: u64,
-}
-
-impl TimelineSemaphore {
-    pub unsafe fn new(device: &lye::Device, initial_value: Option<u64>) -> Self {
-        let mut create_info = vk::SemaphoreTypeCreateInfo::default()
-            .semaphore_type(vk::SemaphoreType::TIMELINE)
-            .initial_value(0);
-        
-        let create_info_super = vk::SemaphoreCreateInfo::default()
-            .push(&mut create_info);
-
-        let inner = device
-            .create_semaphore(&create_info_super, None)
-            .unwrap();
-
-        Self {
-            inner,
-            value: initial_value.unwrap_or_default(),
-        }
-    }
-
-    pub fn advance(&mut self, to: u64) -> (u64, u64) {
-        let wait_value = self.value;
-        self.value += to;
-        let signal_value = wait_value + to;
-        (wait_value, signal_value)
-    }
-
-    pub fn next_value(&mut self) -> u64 {
-        self.advance(1).1
-    }
-
-    pub fn value(&self) -> u64 {
-        self.value
-    }
-    
-    pub unsafe fn destroy(&self, device: &lye::Device) {
-        device.destroy_semaphore(self.inner, None);
-    }
-}
-
-impl std::ops::Deref for TimelineSemaphore {
-    type Target = vk::Semaphore;
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
 pub unsafe fn create_surface(
     instance: &lye::Instance,
     entry: &lye::Entry,
@@ -205,66 +153,3 @@ pub unsafe fn end_recording_and_submit(ctx: &GraphicsContext, cmd: vk::CommandBu
     ctx.device.queue_submit(ctx.queue, & [submit], vk::Fence::null()).unwrap();
     ctx.device.device_wait_idle().unwrap();
 }
-
-#[cfg(debug_assertions)]
-mod dynamically_loaded {
-    use std::{borrow::Cow, io::Read, path::PathBuf};
-
-    fn load_from_folder(folder: &str, value: &str) -> Option<Cow<'static, [u8]>> {
-        log::debug!("load '{}' dynamically", value);
-        let manifest_dir = env!("CARGO_MANIFEST_DIR");
-        let mut path = PathBuf::from(manifest_dir);
-        path.push(folder);
-        path.push(value);
-        
-        let mut file = std::fs::File::open(path).ok()?;
-        
-        let mut vec = Vec::<u8>::new();
-        file.read_to_end(&mut vec).ok()?;
-        Some(Cow::Owned(vec))
-    }
-
-
-    pub fn load_compiled_shader(value: &str) -> Option<Cow<'static, [u8]>> {
-        load_from_folder("compiled_shaders", value)
-    }
-
-    pub fn load_material_texture(value: &str) -> Option<Cow<'static, [u8]>> {
-        load_from_folder("materials", value)
-    }
-
-    pub fn load_model(value: &str) -> Option<Cow<'static, [u8]>> {
-        load_from_folder("models", value)
-    }
-}
-
-#[cfg(not(debug_assertions))]
-mod statically_loaded {
-    use std::{borrow::Cow};
-
-    static COMPILED_SHADERS: include_dir::Dir = include_dir::include_dir!("$CARGO_MANIFEST_DIR/compiled_shaders");
-    static MATERIALS: include_dir::Dir = include_dir::include_dir!("$CARGO_MANIFEST_DIR/materials");
-    static MODELS: include_dir::Dir = include_dir::include_dir!("$CARGO_MANIFEST_DIR/models");
-
-    pub fn load_compiled_shader(value: &str) -> Option<Cow<'static, [u8]>> {
-        log::debug!("load '{}' statically", value);
-        COMPILED_SHADERS.get_file(value).map(|x| Cow::Borrowed(x.contents()))
-    }
-
-    pub fn load_material_texture(value: &str) -> Option<Cow<'static, [u8]>> {
-        log::debug!("load '{}' statically", value);
-        MATERIALS.get_file(value).map(|x| Cow::Borrowed(x.contents()))
-    }
-
-    pub fn load_model(value: &str) -> Option<Cow<'static, [u8]>> {
-        log::debug!("load '{}' statically", value);
-        MODELS.get_file(value).map(|x| Cow::Borrowed(x.contents()))
-    }
-}
-
-#[cfg(debug_assertions)]
-pub use dynamically_loaded::*;
-
-
-#[cfg(not(debug_assertions))]
-pub use statically_loaded::*;

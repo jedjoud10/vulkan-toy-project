@@ -45,6 +45,7 @@ slotmap = "1.1.1"
 rapier3d = "0.36.1"
 bitflags = { version = "2.13.2", features = ["bytemuck"] }
 petgraph = "0.8.3"
+toml = "1.2.3"
 
 [build-dependencies]
 shader-slang = { git = "https://github.com/jedjoud10/slang-rs.git" }
@@ -58,3 +59,4 @@ opt-level = 3
 [features]
 default = []
 shader-hot-reload = ["dep:shader-slang"]
+dynamically-loaded-assets = []

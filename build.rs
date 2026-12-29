@@ -56,7 +56,7 @@ fn visit_dirs(dir: &Path, list: &mut Vec<DirEntry>) {
 
 // TODO: optimize. this will re-compile all shaders, even if only one of them was modified
 fn main() {
-    println!("cargo:rerun-if-changed=shaders");
+    println!("cargo:rerun-if-changed=assets/shaders");
     let global_session = GlobalSession::new().unwrap();
 
     // TODO: revert optimization level when vulkan-sdk ships with latest slang compiler bugfix for NonUniform indexing
@@ -75,7 +75,7 @@ fn main() {
     let targets = [target_desc];
 
     // TODO: replace with non-hard-coded version
-    let search_paths = [c"shaders".as_ptr(), c"shaders/utils".as_ptr(), c"shaders/utils/noises".as_ptr()];
+    let search_paths = [c"assets/shaders".as_ptr(), c"assets/shaders/utils".as_ptr(), c"assets/shaders/utils/noises".as_ptr()];
 
     let session_desc = SessionDesc::default()
         .targets(&targets)
@@ -86,15 +86,20 @@ fn main() {
 
     // visit all the files inside the shaders/other folders
     let manifest_dir_path = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let mut shaders_path = manifest_dir_path.clone();
+    let mut assets_dir = manifest_dir_path.clone();
+    assets_dir.push("assets");
+
+    let mut shaders_path = assets_dir.clone();
     shaders_path.push("shaders");
+
+    let mut compiled_shaders_path = manifest_dir_path.clone();
+    compiled_shaders_path.push("compiled_shaders");
+    
 
     let mut entries = Vec::<DirEntry>::new();
     visit_dirs(&shaders_path, &mut entries);
 
     // create a "compiled shaders" folder so that we can easily access the compiled SPIRV binaries
-    let mut compiled_shaders_path = manifest_dir_path.clone();
-    compiled_shaders_path.push("compiled_shaders");
     if !compiled_shaders_path.exists() {
         fs::DirBuilder::new().create(&compiled_shaders_path).unwrap();
     }

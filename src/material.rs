@@ -5,7 +5,7 @@ use gpu_allocator::vulkan::Allocator;
 use image::{EncodableLayout, GenericImage, GenericImageView};
 
 use bitflags::bitflags;
-use crate::{others, per_frame_data, context::GraphicsContext, texture::{self, Texture, create_texture}};
+use crate::{assets, context::GraphicsContext, others, per_frame_data, texture::{self, Texture, create_texture}};
 
 bitflags! {
     #[derive(Clone, Copy, Pod, Zeroable)]
@@ -127,7 +127,7 @@ impl Material {
         ctx: &GraphicsContext,
         name: &str,
     ) -> Self {
-        let zipped = others::load_material_texture(&format!("{name}_1k.zip")).unwrap();
+        let zipped = assets::load_material_texture(&format!("{name}_1k.zip")).unwrap();
 
         let reader = std::io::Cursor::new(zipped);
         let mut stream = zip::read::ZipArchive::new(reader).unwrap();
@@ -152,7 +152,7 @@ impl Material {
         name: &str,
     ) -> Self {
         let load_file = |thing_in_middle: &str| -> Option<Cow<'static, [u8]>> {
-            others::load_material_texture(&format!("{name}_{thing_in_middle}_1k.png")).or_else(|| others::load_material_texture(&format!("{name}_{thing_in_middle}_1k.jpg")))
+            assets::load_material_texture(&format!("{name}_{thing_in_middle}_1k.png")).or_else(|| assets::load_material_texture(&format!("{name}_{thing_in_middle}_1k.jpg")))
         };
 
         let size = CONST_TEXTURE_RESOLUTION;

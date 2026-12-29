@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::Allocator;
 use rayon::iter::ParallelIterator;
 
-use crate::{buffer, context::GraphicsContext, octree::{Node, Octree, OctreeDelta}, others};
+use crate::{buffer, context::GraphicsContext, octree::{Node, Octree, OctreeDelta}, others, timeline_semaphore};
 
 use super::*;
 
@@ -100,7 +100,7 @@ impl Terrain {
         }
     }
 
-    pub unsafe fn frame(&mut self, ctx: &GraphicsContext, physics_world: &mut rapier3d::prelude::PhysicsWorld, timeline_semaphore: &mut others::TimelineSemaphore, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &crate::pipeline::ComputePipelines) {
+    pub unsafe fn frame(&mut self, ctx: &GraphicsContext, physics_world: &mut rapier3d::prelude::PhysicsWorld, timeline_semaphore: &mut timeline_semaphore::TimelineSemaphore, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &crate::pipeline::ComputePipelines) {
         self.persistent_renderer.pre_instance_creation_barriers(ctx, cmd);
 
         for chunk in self.destruction.drain(..) {

@@ -24,7 +24,7 @@ pub mod compiler {
                 // TODO: handle errors more elegantly
                 // TODO: disable shader hot-reloading capability when we do not support the feature (avoids spooling up the extra shader compilation thread)
                 let name_with_extension = format!("{}.spv", pipeline.file_name_without_extension);
-                let data = crate::others::load_compiled_shader(&name_with_extension).unwrap().to_vec();
+                let data = crate::assets::load_compiled_shader(&name_with_extension).unwrap().to_vec();
 
                 (pipeline.file_name_without_extension.to_string(), data)
             })
@@ -148,7 +148,11 @@ pub mod compiler {
 
         // visit all the files inside the shaders/other folders
         let manifest_dir_path = PathBuf::from(manifest_dir);
-        let mut shaders_path = manifest_dir_path.clone();
+
+        let mut assets_dir = manifest_dir_path.clone();
+        assets_dir.push("assets");
+
+        let mut shaders_path = assets_dir.clone();
         shaders_path.push("shaders");
 
         log::info!("visiting shader directories");
@@ -219,7 +223,7 @@ pub mod compiler {
                 let targets = [target_desc];
 
                 // TODO: replace with non-hard-coded version
-                let tmp_search_paths = ["shaders", "shaders/utils", "shaders/utils/noises"];
+                let tmp_search_paths = ["assets/shaders", "assets/shaders/utils", "assets/shaders/utils/noises"];
                 let search_paths_cstrings = tmp_search_paths.into_iter().map(|suffix| {
                     let mut path = PathBuf::new();
                     path.push(manifest_dir);

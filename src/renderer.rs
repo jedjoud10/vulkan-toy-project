@@ -8,6 +8,7 @@ use bytesize::ByteSize;
 use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelExtend;
 use rayon::iter::ParallelIterator;
+use crate::assets;
 use crate::material::GpuMaterialInfo;
 use crate::model;
 use crate::camera::Camera;
@@ -220,11 +221,18 @@ impl InternalApp {
             log::warn!("cursor grab error: {err}");
         }
 
-        let material_names = vec!["metal/metal_0077", "ground/ground_0029", "metal_2/metal_0066", "ground_2/ground_0019"];
-        let zipped_material_names = vec!["rocks_ground_02", "rocks_ground_06", "rocky_trail_02"];
+        let material_config_data = assets::load_from_root(&"materials/materials.toml").unwrap();
+        let value = str::from_utf8(&material_config_data).unwrap().parse::<toml::Table>().unwrap();
+
+        let zipped = &value["zipped"].as_array().unwrap();
+        let unzipped = &value["unzipped"].as_array().unwrap();
+
+        let zipped_material_names = zipped.iter().map(|x| x.as_str().unwrap()).collect::<Vec<_>>();
+        let unzipped_material_names = unzipped.iter().map(|x| x.as_str().unwrap()).collect::<Vec<_>>();
+        
 
         let mut materials = Vec::<Material>::new();
-        materials.par_extend(material_names.into_par_iter().map(|name| Material::new(&ctx, name)));
+        materials.par_extend(unzipped_material_names.into_par_iter().map(|name| Material::new(&ctx, name)));
         materials.par_extend(zipped_material_names.into_par_iter().map(|name| Material::new_packed_zip(&ctx, name)));
 
         let materials_buffer = buffer::create_buffer_gpu_with_flags_super(&ctx, materials.len() * size_of::<GpuMaterialInfo>(), "gpu materials buffer", vk::BufferUsageFlags::TRANSFER_DST);

@@ -1,0 +1,19 @@
+unzipped = [
+    "metal/metal_0077",
+    "ground/ground_0029",
+    "metal_2/metal_0066",
+    "ground_2/ground_0019"
+]
+
+zipped = [
+    "rocks_ground_02",
+    "rocks_ground_06",
+    "rocky_trail_02",
+    "dark_rock_02",
+    "rock_2",
+    "rock_08",
+    "rocky_terrain_02",
+    "rocky_terrain_03",
+    "rocky_terrain",
+]
+

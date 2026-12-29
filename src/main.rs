@@ -35,6 +35,8 @@ mod vehicle;
 mod context;
 mod statistics;
 mod task_graph;
+mod timeline_semaphore;
+mod assets;
 
 use clap::Parser;
 use std::ops::ControlFlow;

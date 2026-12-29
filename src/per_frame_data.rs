@@ -2,7 +2,7 @@ use std::{any::{Any, TypeId}, collections::HashMap};
 
 use lye::vk;
 use gpu_allocator::vulkan::Allocator;
-use crate::{buffer, others::{self, TimelineSemaphore}, query_pools};
+use crate::{buffer, others::self, query_pools, timeline_semaphore::TimelineSemaphore};
 
 
 
