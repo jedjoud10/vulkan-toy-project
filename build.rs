@@ -92,7 +92,7 @@ fn main() {
     let mut shaders_path = assets_dir.clone();
     shaders_path.push("shaders");
 
-    let mut compiled_shaders_path = manifest_dir_path.clone();
+    let mut compiled_shaders_path = assets_dir.clone();
     compiled_shaders_path.push("compiled_shaders");
     
 
