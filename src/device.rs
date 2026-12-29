@@ -174,8 +174,8 @@ impl_extended_feature!(PhysicalDeviceExtendedDynamicState3FeaturesEXT, extended_
 impl_extended_feature!(PhysicalDeviceAccelerationStructureFeaturesKHR, acceleration_structure descriptor_binding_acceleration_structure_update_after_bind,);
 impl_extended_feature!(PhysicalDeviceRayQueryFeaturesKHR, ray_query,);
 impl_extended_feature!(PhysicalDeviceRayTracingPositionFetchFeaturesKHR, ray_tracing_position_fetch,);
-impl_extended_feature!(PhysicalDeviceVulkan11Features, uniform_and_storage_buffer16_bit_access shader_draw_parameters,);
-impl_extended_feature!(PhysicalDeviceVulkan12Features, storage_buffer8_bit_access uniform_and_storage_buffer8_bit_access shader_float16 shader_int8 host_query_reset timeline_semaphore shader_sampled_image_array_non_uniform_indexing shader_storage_image_array_non_uniform_indexing shader_storage_buffer_array_non_uniform_indexing shader_storage_texel_buffer_array_non_uniform_indexing buffer_device_address buffer_device_address_capture_replay descriptor_indexing descriptor_binding_partially_bound descriptor_binding_sampled_image_update_after_bind descriptor_binding_storage_buffer_update_after_bind descriptor_binding_storage_image_update_after_bind descriptor_binding_uniform_buffer_update_after_bind descriptor_binding_variable_descriptor_count runtime_descriptor_array,);
+impl_extended_feature!(PhysicalDeviceVulkan11Features, storage_buffer16_bit_access uniform_and_storage_buffer16_bit_access shader_draw_parameters,);
+impl_extended_feature!(PhysicalDeviceVulkan12Features, scalar_block_layout vulkan_memory_model vulkan_memory_model_device_scope storage_buffer8_bit_access uniform_and_storage_buffer8_bit_access shader_float16 shader_int8 host_query_reset timeline_semaphore shader_sampled_image_array_non_uniform_indexing shader_storage_image_array_non_uniform_indexing shader_storage_buffer_array_non_uniform_indexing shader_storage_texel_buffer_array_non_uniform_indexing buffer_device_address buffer_device_address_capture_replay descriptor_indexing descriptor_binding_partially_bound descriptor_binding_sampled_image_update_after_bind descriptor_binding_storage_buffer_update_after_bind descriptor_binding_storage_image_update_after_bind descriptor_binding_uniform_buffer_update_after_bind descriptor_binding_variable_descriptor_count runtime_descriptor_array,);
 impl_extended_feature!(PhysicalDeviceVulkan13Features, synchronization2 maintenance4 dynamic_rendering robust_image_access,);
 impl_extended_feature!(PhysicalDeviceVulkan14Features, host_image_copy,);
 
@@ -254,7 +254,6 @@ pub unsafe fn get_physical_device_features_and_check(instance: &lye::Instance, p
     intermediates.insert_default::<vk::PhysicalDeviceRobustness2FeaturesEXT>();
 
     for (_, feature) in intermediates.features.iter_mut() {
-        dbg!(feature.stringified_name());
         feature.extend_physical_device_features_2(&mut physical_device_features);
     }
 
@@ -265,9 +264,8 @@ pub unsafe fn get_physical_device_features_and_check(instance: &lye::Instance, p
 
     // we are running on a modern version of vulkan, these should be enabled by default by now...
     assert!(physical_device_base_features_supported);
-
+    intermediates.base_features = base_features;
     intermediates.check_required()?;
-
     Some(intermediates)
 }
 
