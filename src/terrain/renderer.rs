@@ -7,9 +7,9 @@ use rayon::iter::ParallelIterator;
 use crate::{buffer::{self, SubBufferAllocation, SubBufferAllocator, SubBufferAllocatorStats}, context::GraphicsContext, terrain::{INDEX_STRIDE, VERTEX_STRIDE}};
 
 pub struct PersistentChunkRenderer {
-    vertex_buffer: buffer::Buffer,
-    normals_buffer: buffer::Buffer,
-    index_buffer: buffer::Buffer,
+    vertex_buffer: buffer::SparseBuffer,
+    normals_buffer: buffer::SparseBuffer,
+    index_buffer: buffer::SparseBuffer,
     
     instances: slotmap::SlotMap<slotmap::DefaultKey, PersistentChunkRendererInstance>,
     instances_buffer: buffer::Buffer,
@@ -33,9 +33,9 @@ const INDEX_BUFFER_BYTE_SIZE: usize = TOTAL_INDICES * super::INDEX_STRIDE;
 impl PersistentChunkRenderer {
     pub unsafe fn new(ctx: &GraphicsContext) -> Self {
 
-        let vertex_buffer = buffer::create_buffer_gpu_with_flags_super(ctx, VERTEX_BUFFER_BYTE_SIZE, "vertex buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
-        let normals_buffer = buffer::create_buffer_gpu_with_flags_super(ctx, VERTEX_BUFFER_BYTE_SIZE, "normal buffer", vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
-        let index_buffer = buffer::create_buffer_gpu_with_flags_super(ctx, INDEX_BUFFER_BYTE_SIZE, "index buffer", vk::BufferUsageFlags::INDEX_BUFFER | vk::BufferUsageFlags::ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR);
+        let vertex_buffer = buffer::create_sparse_partially_resident_buffer_super(ctx, VERTEX_BUFFER_BYTE_SIZE, "vertex buffer");
+        let normals_buffer = buffer::create_sparse_partially_resident_buffer_super(ctx, VERTEX_BUFFER_BYTE_SIZE, "normal buffer");
+        let index_buffer = buffer::create_sparse_partially_resident_buffer_super(ctx, INDEX_BUFFER_BYTE_SIZE, "index buffer");
         let instances_buffer = buffer::create_buffer_gpu_with_flags_super(ctx, size_of::<vk::DrawIndexedIndirectCommand>() * MAX_INSTANCES, "indirect instances draw buffer", vk::BufferUsageFlags::INDIRECT_BUFFER);
         
 
@@ -53,13 +53,17 @@ impl PersistentChunkRenderer {
     }
 
     pub unsafe fn add_instance(&mut self, ctx: &GraphicsContext, cmd: vk::CommandBuffer, scratchy: &mut buffer::ScratchBuffer, super::mesher::MeshedChunk { vertices, normals, indices  }: super::MeshedChunk) -> slotmap::DefaultKey {
+        let mut allocator = ctx.allocator.lock().unwrap();
         let index_buffers_allocation = self.sub_buffer_indices_allocator.allocate(indices.len() * INDEX_STRIDE).unwrap();
-        buffer::write_with_scratch_buffer_safer(ctx, cmd, scratchy, cast_slice(indices.as_slice()), &self.index_buffer, index_buffers_allocation.start_byte_offset as u64);
+        self.index_buffer.make_sure_allocated_blocks_sub_buffer_allocation(&index_buffers_allocation, &mut allocator, &ctx.device, ctx.queue, cmd);
+        buffer::write_with_scratch_buffer_safer_sparse_tmp(ctx, cmd, scratchy, cast_slice(indices.as_slice()), &self.index_buffer, index_buffers_allocation.start_byte_offset as u64);
 
         // FIXME (HACK): we can only do this because the stride of normals is the same as the stride for position. ideally we would compute this in a separate sub-buffer allocator
         let vertex_buffers_allocation = self.sub_buffer_vertices_allocator.allocate(vertices.len() * VERTEX_STRIDE).unwrap();
-        buffer::write_with_scratch_buffer_safer(ctx, cmd, scratchy, cast_slice(normals.as_slice()), &self.normals_buffer, vertex_buffers_allocation.start_byte_offset as u64);
-        buffer::write_with_scratch_buffer_safer(ctx, cmd, scratchy, cast_slice(vertices.as_slice()), &self.vertex_buffer, vertex_buffers_allocation.start_byte_offset as u64);
+        self.vertex_buffer.make_sure_allocated_blocks_sub_buffer_allocation(&vertex_buffers_allocation, &mut allocator, &ctx.device, ctx.queue, cmd);
+        self.normals_buffer.make_sure_allocated_blocks_sub_buffer_allocation(&vertex_buffers_allocation, &mut allocator, &ctx.device, ctx.queue, cmd);  
+        buffer::write_with_scratch_buffer_safer_sparse_tmp(ctx, cmd, scratchy, cast_slice(normals.as_slice()), &self.normals_buffer, vertex_buffers_allocation.start_byte_offset as u64);
+        buffer::write_with_scratch_buffer_safer_sparse_tmp(ctx, cmd, scratchy, cast_slice(vertices.as_slice()), &self.vertex_buffer, vertex_buffers_allocation.start_byte_offset as u64);
 
         // the start byte offset MUST be aligned to the stride, otherwie our vertex_offset and first_index calculations start at unaligned bytes
         assert!(vertex_buffers_allocation.start_byte_offset.is_multiple_of(VERTEX_STRIDE));

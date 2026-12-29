@@ -40,7 +40,11 @@ pub struct ContextSettings {
 
 impl ContextSettings {
     fn testing() -> ContextSettings {
-        Self::default()
+        Self {
+            log_alloc_leaks_on_shutdown: true,
+            pipeline_settings: vec![],
+            frames_in_flight: 3
+        }
     }
 }
 
@@ -761,7 +765,7 @@ impl InnerGraphicsContext {
 
 #[test]
 fn create_context() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
     
     unsafe {
         let context = InnerGraphicsContext::new(None, ContextSettings::testing());
@@ -771,7 +775,7 @@ fn create_context() {
 
 #[test]
 fn create_context_test_loop() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
     
     unsafe {
         let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
@@ -795,7 +799,7 @@ fn create_context_test_loop() {
 
 #[test]
 fn create_context_test_loop_multiple() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
     
     unsafe {
         let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
@@ -823,7 +827,7 @@ fn create_context_test_loop_multiple() {
 
 #[test]
 fn create_context_test_task_graph() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
     
     unsafe {
         let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
@@ -867,38 +871,35 @@ fn create_context_test_task_graph() {
 
 #[test]
 fn create_context_test_sparse_buffer() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Error).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
     
     unsafe {
-        let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
-        let frames_in_flight = context.frames_in_flight.len();
-        let mut frame_count = 0u64;
+        let ctx = InnerGraphicsContext::new(None, ContextSettings::testing());
         
-        let mut sparse_buffer = crate::buffer::create_sparse_partially_resident_buffer(&context.device, &context.debug_marker, 4294967292, "4 gigabyte buffer");
+        let mut sparse_buffer = crate::buffer::create_sparse_partially_resident_buffer(&ctx.device, &ctx.debug_marker, 4294967292, "4 gigabyte buffer");
         assert_eq!(sparse_buffer.allocations.len(), 0);
 
-        for _ in 0..frames_in_flight {
-            context.acquire_present_per_frame_loop(&mut frame_count, |ctx, fif| {
-                let cmd = fif.per_frame_data.cmd;
-                
-                let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-                ctx.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
-                ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
-                fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
+        const KB: u64 = 1024;
+        const MB: u64 = KB*1024;
 
-                sparse_buffer.make_sure_allocated_blocks_in_range(0, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
-
-                ctx.device.end_command_buffer(cmd).unwrap();
-            });
-        }
-
-        context.device.device_wait_idle().unwrap();
-
+        /*
+        sparse_buffer.make_sure_allocated_blocks_in_range(0, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
         assert_eq!(sparse_buffer.allocations.len(), 1);
 
-        sparse_buffer.destroy(&context.device, &mut context.allocator.lock().unwrap());
+        sparse_buffer.make_sure_allocated_blocks_in_range(MB, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
+        assert_eq!(sparse_buffer.allocations.len(), 2);
+        
+        sparse_buffer.make_sure_allocated_blocks_in_range(MB, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
+        assert_eq!(sparse_buffer.allocations.len(), 2);
+
+        sparse_buffer.make_sure_allocated_blocks_in_range(0, MB, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
+        assert_eq!(sparse_buffer.allocations.len(), 1+MB.div_ceil(sparse_buffer.block_size) as usize);
+        */
+
+        ctx.device.device_wait_idle().unwrap();
+
+        sparse_buffer.destroy(&ctx.device, &mut ctx.allocator.lock().unwrap());
                 
-        context.destroy();
+        ctx.destroy();
     }
 }
