@@ -96,7 +96,7 @@ void composite(uint3 id: SV_DispatchThreadID) {
 
     float2 screen_uvs = -screen_uvs_negative_one_to_one * 0.5 + 0.5;
 
-    const bool MULTI_TAP_BLURRING = true;
+    const bool MULTI_TAP_BLURRING = false;
 
     float4 rendered_colour = max(pre_compose.Load(coords), 0);
 

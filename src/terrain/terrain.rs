@@ -32,10 +32,12 @@ impl Terrain {
     pub unsafe fn create(
         ctx: &GraphicsContext,
     ) -> Self {
+
+        let async_mesher = AsyncMesher::new();
         
         Self {
             chunks_requested: 0,
-            async_mesher: AsyncMesher::new(),
+            async_mesher,
             generate_data_chunks_queue: VecDeque::new(),
             chunks: Default::default(),
             destruction: Default::default(),
@@ -108,7 +110,7 @@ impl Terrain {
             chunk.collider_handle.map(|handle| physics_world.remove_collider(handle));
         }
 
-        try_readback_gpu_voxels(data, &mut self.async_mesher);
+        super::per_frame_data::try_readback_gpu_voxels(data, &self.async_mesher);
 
         let popped = if FORCE_ONE_CHUNK_PER_MULTI_CHUNK {
             if let Some(p) = self.generate_data_chunks_queue.pop_front() { vec![p] } else { Vec::new() }
@@ -231,50 +233,6 @@ impl Terrain {
             num_chunks_to_remove: self.chunks_to_remove.len(),
             persistent_renderer_stats: self.persistent_renderer.stats(),
         }
-    }
-}
-
-unsafe fn try_readback_gpu_voxels(data: &mut PerFrameChunkGenerationData, async_mesher: &mut AsyncMesher) {
-    if let Some(nodes) = data.pending_chunk_node_requests.take() {
-        // fetch data from buffer which was copied into last time
-        // by now, the compute and copy should have finished
-        let bytes = data.readback_voxel_buffer.allocation.mapped_slice().unwrap();
-        let multi_chunk_densities = cast_slice::<u8, f32>(bytes);
-        assert_eq!(multi_chunk_densities.len(), MULTI_CHUNK_TEXTURE_VOLUME); 
-        let chunk_count = nodes.len();
-        let copy = multi_chunk_densities.to_owned();
-        let meshing_request_tx = async_mesher.meshing_request_tx.clone();
-
-        rayon::spawn(move || {
-           
-            let i = std::time::Instant::now();
-            for (i, node) in nodes.into_iter().enumerate() {
-                let multi_chunk_chunk_offset = crate::utils::index_to_offset(i, 4);
-                let multi_chunk_texture_page_start = multi_chunk_chunk_offset * CHUNK_SIZE_WITH_PADDING;
-
-                // the data in multi_chunk_densities is not chunk contiguous, we must remap and copy it ourselves
-                let mut densities = vec![0f32; CHUNK_VOLUME];
-                for j in 0..CHUNK_VOLUME {
-                    let voxel_position = crate::utils::index_to_offset(j, CHUNK_SIZE_WITH_PADDING);
-                    let multi_chunk_buffer_index = crate::utils::offset_to_index(multi_chunk_texture_page_start+voxel_position, MULTI_CHUNK_TEXTURE_SIZE);
-                    densities[j] = copy[multi_chunk_buffer_index];
-                }
-
-                if let Err(err) = meshing_request_tx.send(MeshingRequest { node, data: densities }) {
-                    log::error!("send error: {err}");
-                }
-            }
-
-            let a = std::time::Instant::now();
-            let time_micros = (a-i).as_micros();
-
-            // 0.5ms, that's pretty significant
-            if time_micros > 500 {
-                log::warn!("chunk density readback took {}us for {} chunks", time_micros, chunk_count);
-            } 
-
-        });
-
     }
 }
 
