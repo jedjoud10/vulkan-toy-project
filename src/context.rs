@@ -550,9 +550,18 @@ impl InnerGraphicsContext {
         let timeline_semaphore = &mut per_frame_data.timeline_semaphore;
         
         let end_fence = per_frame_data.end_fence;
-
-
+        
         let pre_wait_for_fence = Instant::now();
+        /*
+        let wait_value = timeline_semaphore.value();
+        let timeline_semaphores = [**timeline_semaphore];
+        let values = [wait_value];
+        let wait_info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&timeline_semaphores)
+            .values(&values);
+        self.device.wait_semaphores(&wait_info, u64::MAX).unwrap();
+        */
+
         if let Err(err) = self.device.wait_for_fences(&[end_fence], true, u64::MAX) {
             log::error!("wait on fence err: {:?}", err);
         } else {
@@ -615,18 +624,14 @@ impl InnerGraphicsContext {
         let present_complete_semaphore = info.per_frame_data.present_complete_semaphore.unwrap();
         let render_finished_semaphore = info.render_finished_semaphore;
 
-        let (wait_value, signal_value) = timeline_semaphore.advance(1);
+        let signal_value = timeline_semaphore.next_value();
+
+        let timeline_semaphores = [**timeline_semaphore];
+        let wait_semaphores = [present_complete_semaphore];
+        let signal_semaphores = [render_finished_semaphore];
 
         let cmd = info.per_frame_data.cmd;
         let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
-
-        /*
-        let values = [timeline_semaphore.value()];
-        let wait_info = vk::SemaphoreWaitInfo::default()
-            .semaphores(&timeline_semaphores)
-            .values(&values);
-        self.device.wait_semaphores(&wait_info, u64::MAX).unwrap();
-        */
 
 
         // https://github.com/pannapudi/myndgera/blob/main/src/vulkan/swapchain.rs
@@ -634,10 +639,12 @@ impl InnerGraphicsContext {
             vk::SemaphoreSubmitInfo::default()
                 .semaphore(present_complete_semaphore)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            /*
             vk::SemaphoreSubmitInfo::default()
                 .semaphore(**timeline_semaphore)
                 .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
-                .value(wait_value),    
+                .value(signal_value),
+            */
         ];
         let signal_semaphore_infos = [
             vk::SemaphoreSubmitInfo::default()
@@ -658,30 +665,18 @@ impl InnerGraphicsContext {
             .queue_submit2(self.queue, &[submit_info], info.per_frame_data.end_fence)
             .unwrap();
 
-        /*
-        let timeline_semaphores = [**timeline_semaphore];
-        let values = [wait_value];
-        let wait_info = vk::SemaphoreWaitInfo::default()
-            .semaphores(&timeline_semaphores)
-            .values(&values);
-        self.device.wait_semaphores(&wait_info, u64::MAX).unwrap();
-        */
-
         let swapchains = [self.surface_swapchain.as_ref().unwrap().swapchain];
-        let present_wait_semaphores = [render_finished_semaphore];
         let indices = [info.acquired_swapchain_image_index as u32];
         let present_info = vk::PresentInfoKHR::default()
             .swapchains(&swapchains)
             .image_indices(&indices)
-            .wait_semaphores(&present_wait_semaphores);
+            .wait_semaphores(&signal_semaphores);
 
         let suboptimal = self.surface_swapchain.as_ref().unwrap().swapchain_loader
             .queue_present(self.queue, &present_info)
             .unwrap();
-        
-        
-        self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
 
+        self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
         
         *frame_count += 1;
         suboptimal
