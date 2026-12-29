@@ -52,7 +52,7 @@ impl PersistentChunkRenderer {
         }
     }
 
-    pub unsafe fn add_instance(&mut self, timeline_semaphore: &mut crate::others::TimelineSemaphore, ctx: &GraphicsContext, cmd: vk::CommandBuffer, scratchy: &mut buffer::ScratchBuffer, super::mesher::MeshedChunk { vertices, normals, indices  }: super::MeshedChunk) -> slotmap::DefaultKey {
+    pub unsafe fn add_instance(&mut self, timeline_semaphore: &mut crate::timeline_semaphore::TimelineSemaphore, ctx: &GraphicsContext, cmd: vk::CommandBuffer, scratchy: &mut buffer::ScratchBuffer, super::mesher::MeshedChunk { vertices, normals, indices  }: super::MeshedChunk) -> slotmap::DefaultKey {
         let mut allocator = ctx.allocator.lock().unwrap();
         let index_buffers_allocation = self.sub_buffer_indices_allocator.allocate(indices.len() * INDEX_STRIDE).unwrap();
         self.index_buffer.make_sure_allocated_blocks_sub_buffer_allocation(timeline_semaphore, &index_buffers_allocation, &mut allocator, &ctx.device, ctx.queue, cmd);

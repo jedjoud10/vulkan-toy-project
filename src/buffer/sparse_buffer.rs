@@ -26,11 +26,11 @@ impl SparseBuffer {
     // something like Buffer::<BackingStore, Allocator>, where BackingStore is either a Contiguous allocation or a Sparse allocation
     // and where Allocator is either the Contiguous allocator or the SubBufferAllocator 
     // this would allow customizing buffer allocation and backing allocation behaviour a lot neater than separating them to different structs and passing the params to function like we do rn 
-    pub unsafe fn make_sure_allocated_blocks_sub_buffer_allocation(&mut self, timeline_semaphore: &mut crate::others::TimelineSemaphore, sub_buffer_allocation: &super::SubBufferAllocation, allocator: &mut Allocator, device: &lye::Device, queue: vk::Queue, cmd: vk::CommandBuffer) {
+    pub unsafe fn make_sure_allocated_blocks_sub_buffer_allocation(&mut self, timeline_semaphore: &mut crate::timeline_semaphore::TimelineSemaphore, sub_buffer_allocation: &super::SubBufferAllocation, allocator: &mut Allocator, device: &lye::Device, queue: vk::Queue, cmd: vk::CommandBuffer) {
         self.make_sure_allocated_blocks_in_range(timeline_semaphore, sub_buffer_allocation.start_byte_offset as u64, sub_buffer_allocation.byte_size as u64, allocator, device, queue, cmd);
     }
 
-    pub unsafe fn make_sure_allocated_blocks_in_range(&mut self, timeline_semaphore: &mut crate::others::TimelineSemaphore, offset: u64, size: u64, allocator: &mut Allocator, device: &lye::Device, queue: vk::Queue, cmd: vk::CommandBuffer) {
+    pub unsafe fn make_sure_allocated_blocks_in_range(&mut self, timeline_semaphore: &mut crate::timeline_semaphore::TimelineSemaphore, offset: u64, size: u64, allocator: &mut Allocator, device: &lye::Device, queue: vk::Queue, cmd: vk::CommandBuffer) {
         assert!(offset + size <= self.size as u64, "offset and size cannot be greater than total buffer length");
 
         let block_size = self.block_size;
