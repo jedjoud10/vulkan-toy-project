@@ -78,7 +78,6 @@ pub unsafe fn create_buffer_with_location_with_flags_temporary(
     
     let device_memory = allocation.memory();
     device.bind_buffer_memory(buffer, device_memory, allocation.offset()).unwrap();
-    
     log::trace!("created buffer '{}' of size {}", name, bytes_formatted.display().si());
 
     

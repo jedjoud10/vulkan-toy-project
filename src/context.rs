@@ -615,20 +615,30 @@ impl InnerGraphicsContext {
         let present_complete_semaphore = info.per_frame_data.present_complete_semaphore.unwrap();
         let render_finished_semaphore = info.render_finished_semaphore;
 
-        let signal_value = timeline_semaphore.next_value();
-
-        let timeline_semaphores = [**timeline_semaphore];
-        let wait_semaphores = [present_complete_semaphore];
-        let signal_semaphores = [render_finished_semaphore];
+        let (wait_value, signal_value) = timeline_semaphore.advance(1);
 
         let cmd = info.per_frame_data.cmd;
         let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS | vk::PipelineStageFlags::ALL_GRAPHICS | vk::PipelineStageFlags::COMPUTE_SHADER];
 
+        /*
+        let values = [timeline_semaphore.value()];
+        let wait_info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&timeline_semaphores)
+            .values(&values);
+        self.device.wait_semaphores(&wait_info, u64::MAX).unwrap();
+        */
+
 
         // https://github.com/pannapudi/myndgera/blob/main/src/vulkan/swapchain.rs
-        let wait_semaphore_infos = [vk::SemaphoreSubmitInfo::default()
-            .semaphore(present_complete_semaphore)
-            .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+        let wait_semaphore_infos = [
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(present_complete_semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(**timeline_semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .value(wait_value),    
+        ];
         let signal_semaphore_infos = [
             vk::SemaphoreSubmitInfo::default()
                 .semaphore(render_finished_semaphore)
@@ -648,18 +658,30 @@ impl InnerGraphicsContext {
             .queue_submit2(self.queue, &[submit_info], info.per_frame_data.end_fence)
             .unwrap();
 
+        /*
+        let timeline_semaphores = [**timeline_semaphore];
+        let values = [wait_value];
+        let wait_info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&timeline_semaphores)
+            .values(&values);
+        self.device.wait_semaphores(&wait_info, u64::MAX).unwrap();
+        */
+
         let swapchains = [self.surface_swapchain.as_ref().unwrap().swapchain];
+        let present_wait_semaphores = [render_finished_semaphore];
         let indices = [info.acquired_swapchain_image_index as u32];
         let present_info = vk::PresentInfoKHR::default()
             .swapchains(&swapchains)
             .image_indices(&indices)
-            .wait_semaphores(&signal_semaphores);
+            .wait_semaphores(&present_wait_semaphores);
 
         let suboptimal = self.surface_swapchain.as_ref().unwrap().swapchain_loader
             .queue_present(self.queue, &present_info)
             .unwrap();
-
+        
+        
         self.frames_in_flight[info.frame_in_flight_index] = Some(info.per_frame_data);
+
         
         *frame_count += 1;
         suboptimal
@@ -874,27 +896,54 @@ fn create_context_test_sparse_buffer() {
     env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
     
     unsafe {
-        let ctx = InnerGraphicsContext::new(None, ContextSettings::testing());
+        let mut ctx = InnerGraphicsContext::new(None, ContextSettings::testing());
+        let frames_in_flight = ctx.frames_in_flight.len();
+        let mut frame_count = 0u64;
         
-        let mut sparse_buffer = crate::buffer::create_sparse_partially_resident_buffer(&ctx.device, &ctx.debug_marker, 4294967292, "4 gigabyte buffer");
+        let mut sparse_buffer = crate::buffer::create_sparse_partially_resident_buffer_super(&ctx, 4294967292, "4 gigabyte buffer");
         assert_eq!(sparse_buffer.allocations.len(), 0);
+
+        let mut sparse_buffer_2 = crate::buffer::create_sparse_partially_resident_buffer_super(&ctx, 4294967292, "4 gigabyte buffer B");
+        assert_eq!(sparse_buffer_2.allocations.len(), 0);
 
         const KB: u64 = 1024;
         const MB: u64 = KB*1024;
 
-        /*
-        sparse_buffer.make_sure_allocated_blocks_in_range(0, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
-        assert_eq!(sparse_buffer.allocations.len(), 1);
+        ctx.acquire_present_per_frame_loop(&mut frame_count, |ctx, fif| {
+            let cmd = fif.per_frame_data.cmd;
+            
+            let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            ctx.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+            ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+            fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
 
-        sparse_buffer.make_sure_allocated_blocks_in_range(MB, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
-        assert_eq!(sparse_buffer.allocations.len(), 2);
-        
-        sparse_buffer.make_sure_allocated_blocks_in_range(MB, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
-        assert_eq!(sparse_buffer.allocations.len(), 2);
+            let mut ts = &mut fif.per_frame_data.timeline_semaphore;
 
-        sparse_buffer.make_sure_allocated_blocks_in_range(0, MB, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue);
-        assert_eq!(sparse_buffer.allocations.len(), 1+MB.div_ceil(sparse_buffer.block_size) as usize);
-        */
+            sparse_buffer.make_sure_allocated_blocks_in_range(&mut ts, 0, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue, cmd);
+            assert_eq!(sparse_buffer.allocations.len(), 1);
+
+            sparse_buffer.make_sure_allocated_blocks_in_range(&mut ts, MB, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue, cmd);
+            assert_eq!(sparse_buffer.allocations.len(), 2);
+            
+            sparse_buffer.make_sure_allocated_blocks_in_range(&mut ts, MB, 40, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue, cmd);
+            assert_eq!(sparse_buffer.allocations.len(), 2);
+
+            sparse_buffer.make_sure_allocated_blocks_in_range(&mut ts, 0, MB, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue, cmd);
+            assert_eq!(sparse_buffer.allocations.len(), 1+MB.div_ceil(sparse_buffer.block_size) as usize);
+
+            let block_size = sparse_buffer_2.block_size;
+            let in_block_0_close_to_edge = block_size - 8;
+            
+            // this should touch block 0 AND block 1 as well
+            sparse_buffer_2.make_sure_allocated_blocks_in_range(&mut ts, in_block_0_close_to_edge, 16, &mut ctx.allocator.lock().unwrap(), &ctx.device, ctx.queue, cmd);
+
+            assert_eq!(sparse_buffer_2.allocations.len(), 2);
+
+
+            ctx.device.end_command_buffer(cmd).unwrap();
+        });
+
 
         ctx.device.device_wait_idle().unwrap();
 

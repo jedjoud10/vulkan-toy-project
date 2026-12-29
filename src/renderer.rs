@@ -412,6 +412,7 @@ impl InternalApp {
             scratch_buffer,
             other_data,
             query_pools,
+            timeline_semaphore,
             ..
         } = &mut per_frame_data;
 
@@ -591,8 +592,12 @@ impl InternalApp {
         dbgtext_writeln!(&mut self.debug_text, "requested: {}", terrain_stats.num_chunks_requested);
         dbgtext_writeln!(&mut self.debug_text, "to remove: {}", terrain_stats.num_chunks_to_remove);
 
-        dbgtext_writeln!(&mut self.debug_text, "vertex: {}", terrain_stats.persistent_renderer_stats.vertices_sub_buffer_allocator_stats);
-        dbgtext_writeln!(&mut self.debug_text, "index: {}", terrain_stats.persistent_renderer_stats.indices_sub_buffer_allocator_stats);
+        dbgtext_writeln!(&mut self.debug_text, "vertex sub-allocator: {}", terrain_stats.persistent_renderer_stats.vertices_sub_buffer_allocator_stats);
+        dbgtext_writeln!(&mut self.debug_text, "index sub-allocator: {}", terrain_stats.persistent_renderer_stats.indices_sub_buffer_allocator_stats);
+
+        dbgtext_writeln!(&mut self.debug_text, "sparse vertex buffer: {}", terrain_stats.persistent_renderer_stats.vertices_sparse_buffer_stats);
+        dbgtext_writeln!(&mut self.debug_text, "sparse normals buffer: {}", terrain_stats.persistent_renderer_stats.normals_sparse_buffer_stats);
+        dbgtext_writeln!(&mut self.debug_text, "sparse index buffer: {}", terrain_stats.persistent_renderer_stats.indices_sparse_buffer_stats);
                 
         self.debug_text.update_debug_text(device, cmd);        
 
@@ -797,7 +802,7 @@ impl InternalApp {
         device.cmd_pipeline_barrier2(cmd, &dep);
 
         self.terrain.stuff(self.player.current_state.position);
-        self.terrain.frame(&ctx, &mut self.physics_world, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
+        self.terrain.frame(&ctx, &mut self.physics_world, timeline_semaphore, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
 
         let mut task_graph = crate::task_graph::TaskGraph::default();
 

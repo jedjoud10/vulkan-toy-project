@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::Allocator;
 use rayon::iter::ParallelIterator;
 
-use crate::{buffer, octree::{Node, Octree, OctreeDelta}, context::GraphicsContext};
+use crate::{buffer, context::GraphicsContext, octree::{Node, Octree, OctreeDelta}, others};
 
 use super::*;
 
@@ -100,7 +100,7 @@ impl Terrain {
         }
     }
 
-    pub unsafe fn frame(&mut self, ctx: &GraphicsContext, physics_world: &mut rapier3d::prelude::PhysicsWorld, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &crate::pipeline::ComputePipelines) {
+    pub unsafe fn frame(&mut self, ctx: &GraphicsContext, physics_world: &mut rapier3d::prelude::PhysicsWorld, timeline_semaphore: &mut others::TimelineSemaphore, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &crate::pipeline::ComputePipelines) {
         self.persistent_renderer.pre_instance_creation_barriers(ctx, cmd);
 
         for chunk in self.destruction.drain(..) {
@@ -152,7 +152,7 @@ impl Terrain {
                     collider_handle
                 });
 
-                let instance_key = self.persistent_renderer.add_instance(ctx, cmd, scratchy, mesh);
+                let instance_key = self.persistent_renderer.add_instance(timeline_semaphore, ctx, cmd, scratchy, mesh);
                 chunk.persistent_mesh_instance_key = Some(instance_key);   
             }
         }
