@@ -12,8 +12,7 @@ void main(uint3 id: SV_DispatchThreadID) {
     uniforms = load_per_frame_uniforms();
 
     float2 screen_uvs = (id.xy / (uniforms.screen_resolution / CLOUDS_IMAGE_DOWNSCALE_FACTOR));
-
-    let ndc = float4(screen_uvs * 2 - 1, 1, 1);
+    float4 ndc = float4(screen_uvs * 2 - 1, 1, 1);
     float3 ray_dir = mul(ndc, uniforms.inv_projection_matrix).xyz;
     ray_dir = mul(float4(ray_dir.xy, 1, 0), uniforms.inv_view_matrix).xyz;
     ray_dir = normalize(-ray_dir);
@@ -26,13 +25,27 @@ void main(uint3 id: SV_DispatchThreadID) {
 
     rand_cloud_id_seed = id.xy;
 
-    float4 colour = radiance2(ray_pos, ray_dir);
+    let opaque_depth_image = sampled_images[RENDERED_DEPTH_SAMPLED_IMAGE_IDX];
+    float2 pixel_size = 1 / (float2)uniforms.screen_resolution;
+    float2 nf = extract_near_far_planes(uniforms.projection_matrix);
+
+    // [0..1]
+    let opaque_depth = opaque_depth_image.Sample(samplers[NEAREST_SAMPLER_IDX], screen_uvs + pixel_size).x;
+
+    // [near..far] in depth space
+    float linear_depth = depth_to_linear_depth(extract_near_far_planes(uniforms.projection_matrix), opaque_depth);
+
+    // [near..far] in ray space
+    float opaque_far_t = linear_depth_to_ray_t(ndc, uniforms.inv_projection_matrix, linear_depth);
+    float4 colour = trace_volumetric_clouds(ray_pos, ray_dir, opaque_far_t);
 
     // colour.w is cloud opacity (1-transmittance)
+    // need to do this to get rid of the pre-multiplied alpha, makes clouds a lot better
     if (colour.w > 0) {
         colour.xyz /= colour.w;
     }
 
+    // clouds_image.Store(id.xy, linear_depth);
     clouds_image.Store(id.xy, saturate(colour));
 }
 
@@ -47,7 +60,7 @@ void shadow(uint3 id: SV_DispatchThreadID, uniform float4x4 matrix) {
     float4 ray_start = mul(float4(uvs, 1, 1), uniforms.inv_shadow_matrix);
     ray_start.xyz /= ray_start.w;
 
-    float4 colour = radiance2(ray_start.xyz, -uniforms.sun.xyz);
+    float4 colour = trace_volumetric_clouds(ray_start.xyz, -uniforms.sun.xyz);
 
     float inv_transmittance = 1-colour.w*0.85;
 

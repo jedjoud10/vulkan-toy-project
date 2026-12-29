@@ -153,7 +153,7 @@ float getLight(vec3 pos) {
 
 static uint2 rand_cloud_id_seed;
 
-float4 radiance(vec3 ro, vec3 rd, float near, float far) {
+float4 radiance(vec3 ro, vec3 rd, float near, float far, float opaque_far_t) {
     float t = near + hash12(rand_cloud_id_seed * 1123.43242123)*stepSize;
     float transmittance = 1.0;
     float3 lightDir = uniforms.sun.xyz;
@@ -165,7 +165,7 @@ float4 radiance(vec3 ro, vec3 rd, float near, float far) {
     for(int i = 0; i < maxSteps; i++) {
         float3 pos = ro + rd * t;
 
-        if(t > maxDist | t > far) {
+        if (t > maxDist | t > far | t > opaque_far_t) {
             break;
         }
 
@@ -197,14 +197,28 @@ float4 radiance(vec3 ro, vec3 rd, float near, float far) {
     return float4(color + ambient * 0.2 + ambient_transmitted * 0.20, 1-transmittance);
 }
 
-
-float4 radiance2(float3 ro, float3 rd) {
+Optional<RayBoxHit> intersect_cloud_box_volume(float3 ro, float3 rd) {
     float horizontal_bounds = 5000;
     float min_height = 200;
     float max_height = 600;
 
-    if (let hit = ray_box(ro, rd, float3(-horizontal_bounds, min_height, -horizontal_bounds), float3(horizontal_bounds, max_height, horizontal_bounds))) {
-        return radiance(ro, rd, hit.near, hit.far);
+    return ray_box(ro, rd, float3(-horizontal_bounds, min_height, -horizontal_bounds), float3(horizontal_bounds, max_height, horizontal_bounds));
+}
+
+float4 trace_volumetric_clouds(float3 ro, float3 rd, float opaque_far_t = 100000) {
+    if (let hit = intersect_cloud_box_volume(ro, rd)) {
+        float e_opaque_far_t = opaque_far_t;
+
+        // if the opaque object is much closer than the clouds (i.e not in the cloud volume), then we will handle the compositing in the full-screen pass
+        // this is to avoid the "glittering" issue that occurs with very thin objects as the clouds behind them do not get rendered sometimes
+        // this also harms performance as we will render clouds even in the case of a fully opaque object covering the screen
+        // TODO(OPTIMIZATION): a better idea would be to store some sort of hierarchical depth texture that contains the MAX depth of each of the lower mips (bigger texture), and use mip 2 or 3 to check if
+        // there is a SIGNIFICANT portion of the screen that is covered by opaque objects, and in which case, we can optimize hiding away the clouds in the background
+        if (opaque_far_t < hit.near) {
+            e_opaque_far_t = 100000;
+        }
+
+        return radiance(ro, rd, hit.near, hit.far, e_opaque_far_t);
     }
 
     return 0.0;

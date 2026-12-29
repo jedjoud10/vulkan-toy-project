@@ -1,6 +1,7 @@
 #language slang 2026
 #include "utils/bindless.slang"
 #include "utils/font.slang"
+#include "utils/zi7ar21_clouds.slang"
 
 struct DebugTextLineHeader {
     uint32_t start_byte_offset;
@@ -80,45 +81,65 @@ float3 aces(float3 x) {
 [numthreads(8, 8, 1)]
 void composite(uint3 id: SV_DispatchThreadID) {
     let pre_compose = storage_images[RENDERED_STORAGE_IMAGE_IDX];
+    let opaque_depth_image = storage_images[RENDERED_DEPTH_STORAGE_IMAGE_IDX];
     let clouds_image = sampled_images[FULLSCREEN_CLOUDS_SAMPLED_IMAGE_IDX];
 
-    SamplerState sampler = samplers[LINEAR_CLAMPED_SAMPLER_IDX];
+    SamplerState cloud_render_texture_sampler = samplers[NEAREST_SAMPLER_IDX];
 
     let uniforms = storage_buffers_readonly[UNIFORM_BUFFER_THINGY_IDX].Load<UniformThing>(0);
 
+    float2 screen_uvs = (id.xy / (uniforms.screen_resolution));
+    float2 screen_uvs_no = screen_uvs * 2 - 1;
+    float4 ndc = float4(screen_uvs * 2 - 1, 1, 1);
+
+    float3 ray_dir = mul(ndc, uniforms.inv_projection_matrix).xyz;
+    ray_dir = mul(float4(ray_dir.xy, 1, 0), uniforms.inv_view_matrix).xyz;
+    ray_dir = normalize(-ray_dir);
+
+    
     uint2 coords = id.xy;
-
-    float2 screen_uvs_negative_one_to_one = ((float2)coords) / uniforms.screen_resolution;
-    screen_uvs_negative_one_to_one *= 2.0;
-    screen_uvs_negative_one_to_one -= 1.0;
-    screen_uvs_negative_one_to_one.y = -screen_uvs_negative_one_to_one.y;
-    screen_uvs_negative_one_to_one.x = -screen_uvs_negative_one_to_one.x;
-
-    float2 screen_uvs = -screen_uvs_negative_one_to_one * 0.5 + 0.5;
-
-    const bool MULTI_TAP_BLURRING = false;
-
     float4 rendered_colour = max(pre_compose.Load(coords), 0);
-
+    float rendered_depth = opaque_depth_image.Load(coords).x;
+    
     float4 sampled_clouds = 0;
+    /*
+    const bool MULTI_TAP_BLURRING = false;
     if (MULTI_TAP_BLURRING) {
         const int TAPS = 16;
         for (int i = 0; i < TAPS; i++) {
-            float2 hash = hash22(i * float2(9634.3534, 348.4538) + screen_uvs_negative_one_to_one * 4898.534531243);
+            float2 hash = hash22(i * float2(9634.3534, 348.4538) + screen_uvs_no * 4898.534531243);
             float2 offset = (hash - 0.5) * 0.01;
-            sampled_clouds += clouds_image.Sample(sampler, screen_uvs + offset);
+            sampled_clouds += clouds_image.Sample(cloud_render_texture_sampler, screen_uvs + offset);
         }
         sampled_clouds /= (float)TAPS;
     } else {
-        sampled_clouds = clouds_image.Sample(sampler, screen_uvs);
     }
+    */
+    sampled_clouds = clouds_image.Sample(cloud_render_texture_sampler, screen_uvs);
 
     float4 composited_colour = rendered_colour;
-
-    if (rendered_colour.w == 0) {
-        composited_colour = lerp(composited_colour, sampled_clouds, sampled_clouds.w);
-    }
     
+    // [near..far] in depth space
+    float2 nf = extract_near_far_planes(uniforms.projection_matrix);
+    float linear_depth = depth_to_linear_depth(extract_near_far_planes(uniforms.projection_matrix), rendered_depth);
+    float opaque_far_t = linear_depth_to_ray_t(ndc, uniforms.inv_projection_matrix, linear_depth);
+
+    float3 ro = uniforms.position.xyz;
+    float3 rd = ray_dir;
+    if (let hit = intersect_cloud_box_volume(ro, rd)) {
+        if (opaque_far_t < hit.near) {
+            // we hit an opaque object before hitting the cloud volume, we can be ABSOLUTELY SURE that there is no object<->cloud intersection, so no need to take account of cloud colour
+            composited_colour = rendered_colour;
+        } else {
+            // the cloud volume might be phasing through opaque objects, so we must take account of cloud colour
+            // in the separate volumetric cloud pass we handle opaque depth comparison to only accumulate density values while we are in the clouds and not within opaque objects 
+            composited_colour = lerp(composited_colour, sampled_clouds, sampled_clouds.w);
+        }
+    } else {
+        // edge case: we miss the cloud volume, so we do not take account of the cloud colour
+        composited_colour = rendered_colour;
+    }
+
     pre_compose.Store(coords, composited_colour);
 }
 

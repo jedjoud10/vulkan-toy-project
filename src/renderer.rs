@@ -446,7 +446,7 @@ impl InternalApp {
         storage_images_allocator.push(self.render_targets.clouds_image.view);
         storage_images_allocator.push(self.skybox.baked_clouds_image.view);
         storage_images_allocator.push(self.skybox.shadow_cloud_map_image.view);
-        
+        storage_images_allocator.push(self.render_targets.rendered_depth.view);
         
                 
         // add bloom storage image views
@@ -467,7 +467,7 @@ impl InternalApp {
         sampled_images_allocator.push(self.render_targets.clouds_image.view);
         sampled_images_allocator.push(self.skybox.baked_clouds_image.view);
         sampled_images_allocator.push(self.skybox.shadow_cloud_map_image.view);
-        
+        sampled_images_allocator.push(self.render_targets.rendered_depth.view);
         
         let rendered_image_sampler_index = sampled_images_allocator.push(self.render_targets.rendered_image.view);
         
@@ -905,27 +905,6 @@ impl InternalApp {
             .dispatch()
         );
 
-        task_graph.add(ComputeTaskBuilder::new()
-            .write(virtual_clouds_render_target)
-            .read(virtual_baked_clouds_image)
-            .read(virtual_ambient_skybox_resource)
-            .debug_name("volumetric clouds pass")
-            .set_function(move |ctx, fif, virtualized, _| unsafe {
-                ctx.device.cmd_bind_pipeline(
-                    fif.cmd,
-                    vk::PipelineBindPoint::COMPUTE,
-                    ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["main"],
-                );
-
-                let factor = crate::render_targets_data::CLOUDS_IMAGE_DOWNSCALE_FACTOR;
-                let group_size = 4;
-            
-                ctx.device.cmd_dispatch(fif.cmd, (size.x / factor).div_ceil(group_size), (size.y / factor).div_ceil(group_size), 1);
-            
-            })
-            .dispatch()
-        );
-
         let sun = self.sun;
         task_graph.add(ComputeTaskBuilder::new()
             .write(virtual_clouds_shadow_map_image)
@@ -981,7 +960,7 @@ impl InternalApp {
                 let depth_attachment = vk::RenderingAttachmentInfo::default()
                     .clear_value(vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1f32, stencil: 0 } })
                     .load_op(vk::AttachmentLoadOp::CLEAR)
-                    .store_op(vk::AttachmentStoreOp::DONT_CARE)
+                    .store_op(vk::AttachmentStoreOp::STORE)
                     .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
                     .image_view(rendered_depth_image_image_view);
                 let color_attachments = [color_attachment];
@@ -1107,6 +1086,29 @@ impl InternalApp {
                 ctx.device.cmd_end_rendering(cmd);
             });
         task_graph.add(graphics_task.dispatch());
+
+        task_graph.add(ComputeTaskBuilder::new()
+            .write(virtual_clouds_render_target)
+            .read(virtual_baked_clouds_image)
+            .read(virtual_ambient_skybox_resource)
+            .read(virtual_depth_image)
+            .debug_name("volumetric clouds pass")
+            .set_function(move |ctx, fif, virtualized, _| unsafe {
+                ctx.device.cmd_bind_pipeline(
+                    fif.cmd,
+                    vk::PipelineBindPoint::COMPUTE,
+                    ctx.compute_pipelines[COMPUTE_FULLSCREEN_CLOUDS]["main"],
+                );
+
+                let factor = crate::render_targets_data::CLOUDS_IMAGE_DOWNSCALE_FACTOR;
+                let group_size = 4;
+            
+                ctx.device.cmd_dispatch(fif.cmd, (size.x / factor).div_ceil(group_size), (size.y / factor).div_ceil(group_size), 1);
+            
+            })
+            .dispatch()
+        );
+
         
         task_graph.add(ComputeTaskBuilder::new()
             .read(virtual_rendered_image)

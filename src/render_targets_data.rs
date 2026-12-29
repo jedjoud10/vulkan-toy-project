@@ -37,7 +37,7 @@ impl RenderTargetsData {
             rendered_image_format,
             extent,
             scaling_factor,
-            "Tmp Rendered Texture (pre-process)",
+            "Render Texture",
             None,
             false,
             vk::ImageAspectFlags::COLOR,
@@ -69,7 +69,7 @@ impl RenderTargetsData {
             None,
             false,
             vk::ImageAspectFlags::DEPTH,
-            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE
         );
 
         let scaled = vek::Vec2::new(extent.width, extent.height) / scaling_factor;

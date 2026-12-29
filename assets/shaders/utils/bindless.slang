@@ -57,6 +57,7 @@ const static uint VOXEL_DENSITY_STORAGE_IMAGE_IDX = 5;
 const static uint FULLSCREEN_CLOUDS_STORAGE_IMAGE_IDX = 6;
 const static uint BAKED_CLOUDS_STORAGE_IMAGE_IDX = 7;
 const static uint SHADOW_CLOUDS_MAP_STORAGE_IMAGE_IDX = 8;
+const static uint RENDERED_DEPTH_STORAGE_IMAGE_IDX = 9;
 
 const static uint SDF_TEXTURE_STORAGE_IMAGE_IDX = 5;
 const static uint SDF_TEXTURE2_STORAGE_IMAGE_IDX = 6;
@@ -88,6 +89,7 @@ const static uint CLOUDS_SAMPLER_IMAGE_IDX = 2;
 const static uint FULLSCREEN_CLOUDS_SAMPLED_IMAGE_IDX = 3;
 const static uint BAKED_CLOUDS_SAMPLED_IMAGE_IDX = 4;
 const static uint SHADOW_CLOUDS_MAP_SAMPLED_IMAGE_IDX = 5;
+const static uint RENDERED_DEPTH_SAMPLED_IMAGE_IDX = 6;
 
 const static uint SDF_TEXTURE_SAMPLED_IMAGE_IDX = 4;
 const static uint SDF_TEXTURE2_SAMPLED_IMAGE_IDX = 5;
@@ -198,6 +200,33 @@ float4 sample_non_uniform_3d(uint k, SamplerState s, float3 uv) {
             return sampled_images_3d[NonUniformResourceIndex(idx)].Sample(s, uv);
         }
     }
+}
+
+// let m22 = -(far + near) / (far - near);
+// let m23 = -(two * far * near) / (far - near);
+float2 extract_near_far_planes(float4x4 projection_matrix) {
+    let a = projection_matrix._33;
+    let b = projection_matrix._43;
+    return float2(b / a, b / (a + 1.0));
+}
+
+// z'=n+f - fn/z
+// fn/z=n+f - z'
+// 1/(fn/z)=1/(n+f - z')
+// z/fn=1/(n+f - z')
+// z=(1/(n+f - z'))fn
+// solve for z
+float depth_to_linear_depth(float2 near_far, float depth_01) {
+    let depth_no = depth_01 * 2 - 1;
+    let far = near_far.y;
+    let near = near_far.x;
+    return (2.0 * far * near) / ((far + near) - depth_no * (far - near));
+}
+
+// convert from depth buffer DEPTH to ray T value by intersecting the ray direction (projected solely by the projection vector, not the view vector) with the plane at z=linear_depth
+float linear_depth_to_ray_t(float4 ndc, float4x4 inv_projection_matrix, float linear_depth) {
+    float3 ray_dir_camera_space = -normalize(mul(ndc, inv_projection_matrix).xyz);
+    return linear_depth / ray_dir_camera_space.z;
 }
 
 #endif
