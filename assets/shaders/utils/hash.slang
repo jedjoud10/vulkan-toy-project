@@ -155,7 +155,7 @@ float noise(float2 p) {
     float2 uv = frac(p);
 
     // TODO: optimize
-    return lerp(lerp(zz, zo, uv.x), lerp(oz, oo, uv.x), uv.y) * 2 - 1;
+    return lerp(lerp(zz, zo, uv.y), lerp(oz, oo, uv.y), uv.x) * 2 - 1;
 }
 
 float noise(float3 p) {

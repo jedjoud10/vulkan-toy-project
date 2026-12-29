@@ -49,7 +49,7 @@ void shadow(uint3 id: SV_DispatchThreadID, uniform float4x4 matrix) {
 
     float4 colour = radiance2(ray_start.xyz, -uniforms.sun.xyz);
 
-    float inv_transmittance = 1-colour.w*0.7;
+    float inv_transmittance = 1-colour.w*0.85;
 
     storage_images[SHADOW_CLOUDS_MAP_STORAGE_IMAGE_IDX].Store(id.xy, inv_transmittance);
 }

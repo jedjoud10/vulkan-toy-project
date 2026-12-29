@@ -21,7 +21,7 @@ mod dynamically_loaded {
     }
 
     pub fn load_from_root<T: AsRef<Path>>(value: &T) -> Option<Cow<'static, [u8]>> {
-        log::debug!("load '{}' dynamically", value);
+        log::debug!("load '{:?}' dynamically", value.as_ref());
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
         let mut path = PathBuf::from(manifest_dir);
         path.push("assets");
