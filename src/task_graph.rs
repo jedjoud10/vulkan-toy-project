@@ -772,6 +772,10 @@ impl<U> CompiledTaskGraph<U> {
         for pass in self.passes {
             match pass {
                 Pass::Task { nodes } => {
+                    if nodes.is_empty() || nodes == &[self.graph.root] {
+                        continue;
+                    }
+
                     ctx.device.cmd_write_timestamp2(fif.cmd, vk::PipelineStageFlags2::ALL_COMMANDS, fif.query_pools.query_pool, current_task_pass_index as u32);
                     
                     let mut task_debug_names = Vec::<&'static str>::new();
@@ -801,6 +805,10 @@ impl<U> CompiledTaskGraph<U> {
                     current_task_pass_index += 1;
                 },
                 Pass::Barrier { barriers } => {
+                    if barriers.is_empty() {
+                        continue;
+                    }
+
                     let mut image_barriers = Vec::<lye::vk::ImageMemoryBarrier2<'static>>::new();
                     let mut buffer_barriers = Vec::<lye::vk::BufferMemoryBarrier2<'static>>::new();
 

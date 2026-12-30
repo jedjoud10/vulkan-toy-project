@@ -2,15 +2,17 @@ use std::collections::HashMap;
 
 use lye::vk;
 
+const MAX_QUERIES: u32 = 100;
+
 pub unsafe fn create_pipeline_stats_pool(
     device: &lye::Device
 ) -> vk::QueryPool {
     let create_info = vk::QueryPoolCreateInfo::default()
         .query_type(vk::QueryType::PIPELINE_STATISTICS)
         .pipeline_statistics(vk::QueryPipelineStatisticFlags::FRAGMENT_SHADER_INVOCATIONS)
-        .query_count(10);
+        .query_count(MAX_QUERIES);
     let query = device.create_query_pool(&create_info, None).unwrap();
-    device.reset_query_pool(query, 0, 10);
+    device.reset_query_pool(query, 0, MAX_QUERIES);
 
     query
 }
@@ -20,9 +22,9 @@ pub unsafe fn create_query_pool(
 ) -> vk::QueryPool {
     let create_info = vk::QueryPoolCreateInfo::default()
         .query_type(vk::QueryType::TIMESTAMP)
-        .query_count(10);
+        .query_count(MAX_QUERIES);
     let query = device.create_query_pool(&create_info, None).unwrap();
-    device.reset_query_pool(query, 0, 10);
+    device.reset_query_pool(query, 0, MAX_QUERIES);
     query
 }
 
@@ -87,8 +89,8 @@ impl GpuQueryPools {
     }
 
     pub unsafe fn reset(&self, device: &lye::Device, cmd: vk::CommandBuffer) {
-        device.cmd_reset_query_pool(cmd, self.query_pool, 0, 10);
-        device.cmd_reset_query_pool(cmd, self.pipeline_statistics_query_pool, 0, 10);
+        device.cmd_reset_query_pool(cmd, self.query_pool, 0, MAX_QUERIES);
+        device.cmd_reset_query_pool(cmd, self.pipeline_statistics_query_pool, 0, MAX_QUERIES);
     }
 
     

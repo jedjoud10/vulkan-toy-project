@@ -69,7 +69,7 @@ impl RenderTargetsData {
             None,
             false,
             vk::ImageAspectFlags::DEPTH,
-            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::STORAGE
+            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::SAMPLED
         );
 
         let scaled = vek::Vec2::new(extent.width, extent.height) / scaling_factor;

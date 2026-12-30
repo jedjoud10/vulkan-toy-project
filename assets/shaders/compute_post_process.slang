@@ -81,7 +81,7 @@ float3 aces(float3 x) {
 [numthreads(8, 8, 1)]
 void composite(uint3 id: SV_DispatchThreadID) {
     let pre_compose = storage_images[RENDERED_STORAGE_IMAGE_IDX];
-    let opaque_depth_image = storage_images[RENDERED_DEPTH_STORAGE_IMAGE_IDX];
+    let opaque_depth_image = sampled_images[RENDERED_DEPTH_SAMPLED_IMAGE_IDX];
     let clouds_image = sampled_images[FULLSCREEN_CLOUDS_SAMPLED_IMAGE_IDX];
 
     SamplerState cloud_render_texture_sampler = samplers[NEAREST_SAMPLER_IDX];
@@ -99,7 +99,7 @@ void composite(uint3 id: SV_DispatchThreadID) {
     
     uint2 coords = id.xy;
     float4 rendered_colour = max(pre_compose.Load(coords), 0);
-    float rendered_depth = opaque_depth_image.Load(coords).x;
+    float rendered_depth = opaque_depth_image.Load(uint3(coords, 0)).x;
     
     float4 sampled_clouds = 0;
     /*

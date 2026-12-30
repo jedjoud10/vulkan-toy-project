@@ -446,7 +446,6 @@ impl InternalApp {
         storage_images_allocator.push(self.render_targets.clouds_image.view);
         storage_images_allocator.push(self.skybox.baked_clouds_image.view);
         storage_images_allocator.push(self.skybox.shadow_cloud_map_image.view);
-        storage_images_allocator.push(self.render_targets.rendered_depth.view);
         
                 
         // add bloom storage image views
