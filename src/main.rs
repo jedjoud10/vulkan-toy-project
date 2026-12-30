@@ -37,6 +37,8 @@ mod statistics;
 mod task_graph;
 mod timeline_semaphore;
 mod assets;
+mod flycam;
+mod movement;
 
 use clap::Parser;
 use std::ops::ControlFlow;

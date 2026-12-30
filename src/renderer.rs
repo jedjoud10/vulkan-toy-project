@@ -9,9 +9,11 @@ use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelExtend;
 use rayon::iter::ParallelIterator;
 use crate::assets;
+use crate::flycam::Flycam;
 use crate::material::GpuMaterialInfo;
 use crate::model;
 use crate::camera::Camera;
+use crate::movement::Movement;
 use crate::vehicle::Vehicle;
 use crate::player::Player;
 use crate::ray_tracing;
@@ -77,7 +79,7 @@ macro_rules! dbgtext_writeln {
     };
 }
 
-type CurrentPlayer = Player;
+type CurrentPlayer = Flycam;
 
 pub struct InternalApp {
     context: crate::context::GraphicsContext,
@@ -245,7 +247,7 @@ impl InternalApp {
         /* Create the ground. */
         physics_world.insert_collider(ColliderBuilder::cuboid(100.0, 5.0, 100.0), None);
 
-        let player = CurrentPlayer::new(&mut physics_world);
+        let player = <CurrentPlayer as Movement>::new(&mut physics_world);
         let camera = Camera::new();
 
         Self {
@@ -306,12 +308,12 @@ impl InternalApp {
     pub unsafe fn pre_render(&mut self, delta: f32) -> ControlFlow<()> {
         let size = self.window.inner_size().cast::<f32>();
 
-        self.player.update_input(&self.input);
+        self.player.update_input(&self.input, delta);
 
         let physics_tick_delta = 1f32/60f32;
         while self.ticker > physics_tick_delta {
             self.ticker -= physics_tick_delta;
-            self.player.last_state = self.player.current_state.clone();
+            self.player.update_last_state();
             self.physics_world.step();
             self.player.update_physics(&mut self.physics_world, physics_tick_delta);
         }
@@ -321,11 +323,8 @@ impl InternalApp {
 
         self.ticker += delta;
         
-        self.camera.position = self.player.camera_position;
-        /*
-        self.camera.position = self.player.interpolated_position + vek::Vec3::<f32>::new(0f32, 1.7, 0f32);
-        */
-        self.camera.rotation = self.player.head_rotation_global;
+        self.camera.position = self.player.get_camera_position();
+        self.camera.rotation = self.player.get_camera_rotation();
         self.camera.update_camera(size.width / size.height);
 
         if self.input.get_button(KeyCode::F5).pressed() {
@@ -808,7 +807,7 @@ impl InternalApp {
         let dep = vk::DependencyInfo::default().buffer_memory_barriers(&buffer_memory_barriers).image_memory_barriers(&image_memory_barriers);
         device.cmd_pipeline_barrier2(cmd, &dep);
 
-        self.terrain.stuff(self.player.current_state.position);
+        self.terrain.stuff(self.player.get_terrain_generator_target_position());
         self.terrain.frame(&ctx, &mut self.physics_world, timeline_semaphore, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
 
         let mut task_graph = crate::task_graph::TaskGraph::default();
@@ -926,7 +925,7 @@ impl InternalApp {
 
         let left = self.input.get_button(Button::Mouse(MouseButton::Left)).pressed();
         if left {
-            self.terrain.edit(self.player.current_state.position);
+            self.terrain.edit(self.player.get_terrain_generator_target_position());
         }
 
         let debug_type = self.debug_type;
