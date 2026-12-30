@@ -1,4 +1,6 @@
 use vek::Clamp;
+use crate::terrain::mesher::utils::FORWARD_2D;
+
 use super::*;
 use super::utils;
 
@@ -41,14 +43,14 @@ pub struct SkirtFacePrecomputedData {
 // TODO: move the triplet (direction: u32, face: u32, negative: bool) to a custom structure as we can use a much more compact format and because we reuse the same triplets over and over
 pub fn precompute_face_data(densities: &[f32], direction: u32, face: u32, negative: bool) -> SkirtFacePrecomputedData {
     let mut skirt_densities = vec![0f32; SKIRT_FACE];
-    let mut within_theshold: fixedbitset::FixedBitSet = fixedbitset::FixedBitSet::with_capacity(SKIRT_FACE);
+    let mut negative_surface: fixedbitset::FixedBitSet = fixedbitset::FixedBitSet::with_capacity(SKIRT_FACE);
     for rx in 0..SKIRT_SIZE {
         for ry in 0..SKIRT_SIZE {
             let relative = vek::Vec2::new(rx, ry);
 
             let missing = if negative { 0 } else { CHUNK_SIZE_WITH_PADDING - 2 };
 
-            let relative = relative.clamped(0, CHUNK_SIZE_WITH_PADDING - 2);
+            let relative = relative.clamped(0, CHUNK_SIZE_WITH_PADDING - 1);
             let unoffsetted = utils::unflatten_from_face_relative(relative, missing, direction);
             let index = utils::offset_to_index(unoffsetted, CHUNK_SIZE_WITH_PADDING);
             let density = densities[index];
@@ -56,11 +58,44 @@ pub fn precompute_face_data(densities: &[f32], direction: u32, face: u32, negati
             let in_skirt_face_index = utils::offset_to_index_flat(relative, SKIRT_SIZE);
 
             skirt_densities[in_skirt_face_index] = density;
-            within_theshold.set(in_skirt_face_index, density < 0f32);
+            negative_surface.set(in_skirt_face_index, density < 0f32);
         }
     }
 
-    SkirtFacePrecomputedData { within_theshold, skirt_densities }
+
+    let mut within_theshold: fixedbitset::FixedBitSet = fixedbitset::FixedBitSet::with_capacity(SKIRT_FACE);
+    let s = 4;
+    for rx in 0..SKIRT_SIZE {
+        for ry in 0..SKIRT_SIZE {
+            let relative = vek::Vec2::new(rx, ry);
+            let in_skirt_face_index = utils::offset_to_index_flat(relative, SKIRT_SIZE);
+
+            let is_negative = negative_surface.contains(in_skirt_face_index);
+            
+            let mut positive_surface_is_near = false;
+
+            for i in -s..=s {
+                for j in -s..=s {
+                    let offset = vek::Vec2::new(i, j);
+                    let offsetted = relative.as_::<i32>() + offset;
+
+                    if utils::is_within_range(offsetted, SKIRT_SIZE as u32) {
+                        let in_skirt_face_index_2 = utils::offset_to_index_flat(offsetted.as_::<usize>(), SKIRT_SIZE);    
+                        assert!(in_skirt_face_index_2 < SKIRT_FACE);
+                        positive_surface_is_near |= !negative_surface.contains(in_skirt_face_index_2);
+                    }
+                }
+            }
+
+            if positive_surface_is_near && is_negative {                
+                within_theshold.insert(in_skirt_face_index);
+            }
+        }
+    }
+
+    SkirtFacePrecomputedData {
+        skirt_densities, within_theshold
+    }
 }
 
 
@@ -90,7 +125,7 @@ fn create_corner(data: &VertexSpawningData) -> Option<VertexToSpawn> {
 fn create_skirt_sn_1d(data: &VertexSpawningData) -> Option<VertexToSpawn> {
     let VertexSpawningData { densities, direction, negative, relative, min_max_mask, normal_lookup, .. } = *data;
 
-    let mut force = true;
+
 
     let mask = vek::Vec2::new(min_max_mask.x || min_max_mask.z, min_max_mask.y || min_max_mask.w);
     let edge_direction_index = edge_dir_face_relative(mask, direction);
@@ -100,11 +135,21 @@ fn create_skirt_sn_1d(data: &VertexSpawningData) -> Option<VertexToSpawn> {
         
     let missing = if negative { 0 } else { CHUNK_SIZE_WITH_PADDING - 2 };
 
+    let relative_old = relative;
     let relative = relative.clamped(0, CHUNK_SIZE_WITH_PADDING - 2);
     let world_position = utils::unflatten_from_face_relative(relative.as_::<f32>(), missing as f32, direction);
 
     let unoffsetted = utils::unflatten_from_face_relative(relative, missing, direction);
     // log::trace!("{} {}", unoffsetted - edge_direction.as_::<usize>(), unoffsetted);
+
+    let p1_relative_offset: vek::Vec2<i32> = -(FORWARD_2D[face_relative_edge_dir_face_relative_2d(mask) as usize].as_::<i32>());
+    let p2_relative_offset: vek::Vec2<i32> = vek::Vec2::broadcast(0i32);
+
+    let p1_relative_offsetted = relative_old.as_::<i32>() + p1_relative_offset;
+    let p2_relative_offsetted = relative_old.as_::<i32>();
+
+    let p1_relative_offsetted_index = utils::offset_to_index_flat(p1_relative_offsetted.as_::<usize>(), SKIRT_SIZE);
+    let p2_relative_offsetted_index = utils::offset_to_index_flat(p2_relative_offsetted.as_::<usize>(), SKIRT_SIZE);
     
 
     let p1_offsetted_index = utils::offset_to_index(unoffsetted - edge_direction.as_::<usize>(), CHUNK_SIZE_WITH_PADDING);
@@ -114,7 +159,7 @@ fn create_skirt_sn_1d(data: &VertexSpawningData) -> Option<VertexToSpawn> {
     let d1 = densities[p1_offsetted_index];
     let d2 = densities[p2_offsetted_index];
 
-    force = d1 < 0f32 && d2 < 0f32;
+    let force = data.precomputed_face_data.within_theshold.contains(p1_relative_offsetted_index) && data.precomputed_face_data.within_theshold.contains(p2_relative_offsetted_index);
 
     let n1 = normal_lookup[p1_offsetted_index];
     let n2 = normal_lookup[p2_offsetted_index];
@@ -184,13 +229,30 @@ fn edge_dir_face_relative(mask: vek::Vec2<bool>, face_normal: u32) -> u32 {
     }
 }
 
+fn face_relative_edge_dir_face_relative_2d(mask: vek::Vec2<bool>) -> u32 {
+    // no two can be set, otherwise that means that this is a CORNER
+    assert!(mask.x ^ mask.y);
+
+    // Need to pick the "other" value that isn't at a boundary
+    let mask = !mask;
+
+    match (mask.x, mask.y) {
+        // X-normal plane
+        (true, false) => 0, // Y
+        (false, true) => 1, // Z
+
+        _ => unreachable!()
+    }
+}
+
 fn create_skirt_sn_2d(data: &VertexSpawningData) -> Option<VertexToSpawn> {
     let VertexSpawningData { direction, negative, relative, missing, densities, normal_lookup: normals_lookup, precomputed_face_data, .. } = *data;
 
     let mut force = true;
 
     // it is safe to subtract 1 here because we know both coordinates of x,y are > 0 because this is the "middle" vertex, not an edge nor a corner
-    let position = utils::unflatten_from_face_relative(relative - 1, missing, direction);
+    let relative_minus_one = relative - 1;
+    let position = utils::unflatten_from_face_relative(relative_minus_one, missing, direction);
 
     let mut vertex = vek::Vec3::<f32>::zero();
     let mut normal = vek::Vec3::<f32>::zero();
@@ -205,11 +267,11 @@ fn create_skirt_sn_2d(data: &VertexSpawningData) -> Option<VertexToSpawn> {
         let p1_relative_offset = utils::SKIRT_2D_EDGE_POSITIONS_0[edge];
         let p2_relative_offset = utils::SKIRT_2D_EDGE_POSITIONS_1[edge];
 
-        let p1_relative_offsetted = relative.as_::<u32>() + p1_relative_offset;
-        let p2_relative_offsetted = relative.as_::<u32>() + p2_relative_offset;
+        let p1_relative_offsetted = relative_minus_one.as_::<u32>() + p1_relative_offset;
+        let p2_relative_offsetted = relative_minus_one.as_::<u32>() + p2_relative_offset;
 
-        let p1_relative_offsetted_index = utils::offset_to_index_flat(p1_relative_offset.as_::<usize>(), SKIRT_SIZE);
-        let p2_relative_offsetted_index = utils::offset_to_index_flat(p2_relative_offset.as_::<usize>(), SKIRT_SIZE);
+        let p1_relative_offsetted_index = utils::offset_to_index_flat(p1_relative_offsetted.as_::<usize>(), SKIRT_SIZE);
+        let p2_relative_offsetted_index = utils::offset_to_index_flat(p2_relative_offsetted.as_::<usize>(), SKIRT_SIZE);
         
         let p1_offsetted = utils::unflatten_from_face_relative(p1_relative_offset, missing, direction);
         let p2_offsetted = utils::unflatten_from_face_relative(p2_relative_offset, missing, direction);
@@ -227,8 +289,10 @@ fn create_skirt_sn_2d(data: &VertexSpawningData) -> Option<VertexToSpawn> {
 
         // force |= withinThreshold[VoxelUtils.PosToIndex2D(startPosition2D, VoxelUtils.SIZE) + withinThresholdFaceIndex];
         // force |= withinThreshold[VoxelUtils.PosToIndex2D(endPosition2D, VoxelUtils.SIZE) + withinThresholdFaceIndex];
+        force &= precomputed_face_data.within_theshold.contains(p1_relative_offsetted_index);
+        force &= precomputed_face_data.within_theshold.contains(p2_relative_offsetted_index);
+        // force &= d1 < 0f32 && d2 < 0f32;
 
-        
         if (d1 < 0f32) ^ (d2 < 0f32) {
             let factor = utils::unlerp(0f32, d1, d2);
             vertex += vek::Vec3::lerp(p1_offsetted.as_::<f32>(), p2_offsetted.as_::<f32>(), factor);
@@ -236,7 +300,6 @@ fn create_skirt_sn_2d(data: &VertexSpawningData) -> Option<VertexToSpawn> {
             count += 1;
         }
 
-        force &= d1 < 0f32 && d2 < 0f32;
         // force &= precomputed_face_data.within_theshold[p1_relative_offsetted_index] && precomputed_face_data.within_theshold[p2_relative_offsetted_index];
         forced_normal += vek::Vec3::lerp(n1, n2, 0.5f32);
     }

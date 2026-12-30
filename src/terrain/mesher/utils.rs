@@ -1,7 +1,7 @@
 
 pub fn offset_to_index(offset: vek::Vec3<usize>, size: usize) -> usize {
-    assert!(offset.cmpge(&vek::Vec3::broadcast(0)).reduce_and());
-    assert!(offset.cmplt(&vek::Vec3::broadcast(size)).reduce_and());
+    assert!(offset.cmpge(&vek::Vec3::broadcast(0)).reduce_and(), "{offset} must be elem-greater-eq than 0");
+    assert!(offset.cmplt(&vek::Vec3::broadcast(size)).reduce_and(), "{offset} must be elem-lesser than {size}");
     
     offset.x + offset.y * size + offset.z * size * size
 }
@@ -15,16 +15,20 @@ pub fn index_to_offset(index: usize, size: usize) -> vek::Vec3<usize> {
     vek::Vec3::new(x,y,z)
 }
 
+pub fn is_within_range(offset: vek::Vec2<i32>, size: u32) -> bool {
+    offset.cmpge(&vek::Vec2::broadcast(0)).reduce_and() && offset.cmplt(&vek::Vec2::broadcast(size as i32)).reduce_and()
+}
 
 pub fn offset_to_index_flat(offset: vek::Vec2<usize>, size: usize) -> usize {
-    assert!(offset.cmpge(&vek::Vec2::broadcast(0)).reduce_and());
-    assert!(offset.cmplt(&vek::Vec2::broadcast(size)).reduce_and());
+    assert!(offset.cmpge(&vek::Vec2::broadcast(0)).reduce_and(), "{offset} must be elem-greater-eq than 0");
+    assert!(offset.cmplt(&vek::Vec2::broadcast(size)).reduce_and(), "{offset} must be elem-lesser than {size}");
     
     offset.x + offset.y * size
 }
 
 pub fn index_to_offset_flat(index: usize, size: usize) -> vek::Vec2<usize> {
-    assert!(index < (size*size));
+    let sizesize = size*size;
+    assert!(index < sizesize, "{index} must be less than {sizesize}");
     
     let x: usize = index % size;
     let y = (index / size) % size;
@@ -81,6 +85,12 @@ pub const FORWARD: [vek::Vec3::<i32>; 3] = [
     // vek::Vec3::new(0, 0, -1),
     vek::Vec3::new(0, 0, 1),
 ];
+
+pub const FORWARD_2D: [vek::Vec2::<i32>; 2] = [
+    vek::Vec2::new(1, 0),
+    vek::Vec2::new(0, 1),
+];
+
 
 pub fn unlerp(x: f32, a: f32, b: f32) -> f32 {
     (x - a) / (b - a)
