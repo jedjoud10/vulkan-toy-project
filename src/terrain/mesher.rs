@@ -120,11 +120,14 @@ pub fn mesh_chunk(densities: &[f32], chunk_position: vek::Vec3<i32>, chunk_scale
         let direction = face % 3;
         let negative = face < 3;
 
+        // precompute skirt data
+        let precomputed = precompute_face_data(densities, direction, face, negative);
+
         // first pass will generate vertex positions ON THE SKIRT FACE
-        skirt_vertices(densities, &normals_lookup, chunk_position, chunk_scale, &mut vertices, &mut normals, &mut skirt_lookup, direction, negative, face);
+        skirt_vertices(&precomputed, densities, &normals_lookup, chunk_position, chunk_scale, &mut vertices, &mut normals, &mut skirt_lookup, direction, negative, face);
         
         // second pass will generate quads BETWEEN the skirt vertices and base mesh
-        skirt_quads(densities, &mut indices, &lookup, face, skirt_lookup, direction);
+        skirt_quads(densities, &mut indices, &lookup, face, skirt_lookup, direction, negative);
     }
     
     MeshedChunk {
