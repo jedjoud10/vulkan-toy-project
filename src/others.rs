@@ -94,28 +94,72 @@ pub unsafe fn create_descriptor_pool_and_bindless_descriptor_set(device: &lye::D
     (descriptor_pool, descriptor_set_layout)
 }
 
+
 pub unsafe fn find_appropriate_queue_family_index(
     physical_device: vk::PhysicalDevice,
-    queue_family_properties: Vec<vk::QueueFamilyProperties>,
-    surface_data: &Option<SurfaceType>,
-) -> usize {
+    queue_family_properties: &[vk::QueueFamilyProperties],
+    callback: impl Fn(usize, &vk::QueueFamilyProperties) -> bool,
+) -> Option<u32> {
     queue_family_properties
         .iter()
         .enumerate()
-        .position(|(i, props)| {
-            let present = surface_data.as_ref().map(|(surface_loader, surface_khr)| {
-                surface_loader
-                    .get_physical_device_surface_support(physical_device, i as u32, *surface_khr)
-                    .unwrap()
-            }).unwrap_or(true);
-
-            let graphics = props.queue_flags.contains(vk::QueueFlags::GRAPHICS);
-            let compute = props.queue_flags.contains(vk::QueueFlags::COMPUTE);
-            let has_timestamps = props.timestamp_valid_bits > 0;
-            present && graphics && compute && has_timestamps
-        })
-        .unwrap()
+        .position(|(i, props)| callback(i, props))
+        .map(|x| x as u32)
 }
+
+pub unsafe fn find_graphics_queue_family_index(
+    physical_device: vk::PhysicalDevice,
+    queue_family_properties: &[vk::QueueFamilyProperties],
+    surface_data: &Option<SurfaceType>,
+) -> Option<u32> {
+    find_appropriate_queue_family_index(physical_device, queue_family_properties, |i, props| {
+        let present = surface_data.as_ref().map(|(surface_loader, surface_khr)| {
+            surface_loader
+                .get_physical_device_surface_support(physical_device, i as u32, *surface_khr)
+                .unwrap()
+        }).unwrap_or(true);
+
+        let graphics = props.queue_flags.contains(vk::QueueFlags::GRAPHICS);
+        let compute = props.queue_flags.contains(vk::QueueFlags::COMPUTE);
+        let has_timestamps = props.timestamp_valid_bits > 0;
+        present && graphics && compute && has_timestamps  
+    })
+}
+
+pub unsafe fn find_compute_queue_family_index(
+    physical_device: vk::PhysicalDevice,
+    queue_family_properties: &[vk::QueueFamilyProperties],
+) -> Option<u32> {
+    log::debug!("searching for dedicated compute queue family index");
+    find_appropriate_queue_family_index(physical_device, queue_family_properties, |i, props| {
+        let compute = props.queue_flags.contains(vk::QueueFlags::COMPUTE);
+        let not_graphics = !props.queue_flags.contains(vk::QueueFlags::GRAPHICS);
+
+        // ideally the compute queue also has timestamps, but not a problem if not
+        let has_timestamps = props.timestamp_valid_bits > 0;
+        if !has_timestamps {
+            log::warn!("possible compute queue family index i={i} might not support timestamp queries :(");
+        }
+
+        not_graphics && compute  
+    })
+}
+
+pub unsafe fn find_transfer_queue_family_index(
+    physical_device: vk::PhysicalDevice,
+    queue_family_properties: &[vk::QueueFamilyProperties],
+) -> Option<u32> {
+    log::debug!("searching for dedicated transfer queue family index");
+    find_appropriate_queue_family_index(physical_device, queue_family_properties, |i, props| {
+        let transfer = props.queue_flags.contains(vk::QueueFlags::TRANSFER);
+        let not_graphics = !props.queue_flags.contains(vk::QueueFlags::GRAPHICS);
+        let not_compute = !props.queue_flags.contains(vk::QueueFlags::COMPUTE);
+        
+        not_compute && not_graphics && transfer
+    })
+}
+
+
 
 pub unsafe fn create_surface(
     instance: &lye::Instance,

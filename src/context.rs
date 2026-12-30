@@ -109,8 +109,15 @@ pub struct InnerGraphicsContext {
     pub entry: lye::Entry,
     pub device: lye::Device,
     pub pool: vk::CommandPool,
+    
+    
     pub queue: vk::Queue,
     pub queue_family_index: u32,
+
+    pub compute: Option<crate::device::QueueFamilyAndQueue>,
+    pub transfer: Option<crate::device::QueueFamilyAndQueue>,
+    
+
     pub mesh_shader_device: lye::ext::mesh_shader::Device,
     pub extended_dynamic_state3_device: lye::ext::extended_dynamic_state3::Device,
     pub acceleration_structure_device: lye::khr::acceleration_structure::Device,
@@ -205,12 +212,17 @@ impl InnerGraphicsContext {
 
         log::info!("selected physical device \"{}\"", physical_device_name);
 
-        let (device, queue_family_index, queue) = device::create_device_and_queue(
+        let (device, data) = device::create_device_and_queues(
             &instance,
             physical_device,
             &surface_data,
             intermediates,
         );
+
+        let device::QueueFamilyAndQueue { queue, family: queue_family_index } = data.main;
+        let compute = data.compute;
+        let transfer = data.transfer;
+
         log::info!("created device and fetched main queue");
 
         let mesh_shader_device = lye::ext::mesh_shader::Device::load(&instance, &device);
@@ -351,6 +363,8 @@ impl InnerGraphicsContext {
             recompiler,
             timestamp_period,
             frames_in_flight,
+            compute,
+            transfer,
         }
     }
 }

@@ -269,24 +269,59 @@ pub unsafe fn get_physical_device_features_and_check(instance: &lye::Instance, p
     Some(intermediates)
 }
 
-pub unsafe fn create_device_and_queue(
+pub struct QueueFamilyAndQueue {
+    pub family: u32,
+    pub queue: vk::Queue,
+}
+
+pub struct DeviceQueues {
+    pub main: QueueFamilyAndQueue,
+    pub compute: Option<QueueFamilyAndQueue>,
+    pub transfer: Option<QueueFamilyAndQueue>,
+}
+
+pub unsafe fn create_device_and_queues(
     instance: &lye::Instance,
     physical_device: vk::PhysicalDevice,
     surface_data: &Option<SurfaceType>,
     intermediates: Intermediates,
-) -> (lye::Device, u32, vk::Queue) {
+) -> (lye::Device, DeviceQueues) {
     let queue_family_properties =
         instance.get_physical_device_queue_family_properties(physical_device);
-    let queue_family_index = others::find_appropriate_queue_family_index(
+    let main_queue_family_index = others::find_graphics_queue_family_index(
         physical_device,
-        queue_family_properties,
+        &queue_family_properties,
         surface_data,
-    ) as u32;
+    ).expect("main graphics queue family not found");
 
-    let queue_create_info = vk::DeviceQueueCreateInfo::default()
-        .queue_priorities(&[1.0])
-        .queue_family_index(queue_family_index);
-    let queue_create_infos = [queue_create_info];
+    let opt_compute_queue_family_index = others::find_compute_queue_family_index(physical_device, &queue_family_properties);
+    let opt_transfer_queue_family_index = others::find_transfer_queue_family_index(physical_device, &queue_family_properties);
+
+    let default_queue_priorities = vec![1.0f32];
+    let mut device_queue_create_infos = vec![
+        vk::DeviceQueueCreateInfo::default()
+            .queue_priorities(&default_queue_priorities)
+            .queue_family_index(main_queue_family_index)
+    ];
+
+    if let Some(compute_queue_family_index) = opt_compute_queue_family_index {
+        device_queue_create_infos.push(
+            vk::DeviceQueueCreateInfo::default()
+                .queue_priorities(&default_queue_priorities)
+                .queue_family_index(compute_queue_family_index)
+        );
+    }
+    
+    // TODO: if the async transfer queue family index is itself shared with the async compute queue, should we still create a new queue for that?
+    // we can have an async compute queue and async transfer queue, but they can be from the same family. is that ok?
+
+    if let Some(transfer_queue_family_index) = opt_transfer_queue_family_index {
+        device_queue_create_infos.push(
+            vk::DeviceQueueCreateInfo::default()
+                .queue_priorities(&default_queue_priorities)
+                .queue_family_index(transfer_queue_family_index)
+        );
+    }
 
     let device_features_base = intermediates.base_features;
 
@@ -328,7 +363,7 @@ pub unsafe fn create_device_and_queue(
     let mut device_create_info = vk::DeviceCreateInfo::default()
         .enabled_extension_names(&device_extension_names_ptrs)
         .enabled_features(&device_features_base)
-        .queue_create_infos(&queue_create_infos);
+        .queue_create_infos(&device_queue_create_infos);
 
 
     // NOTE: we HAVE to do this clone over here
@@ -344,8 +379,35 @@ pub unsafe fn create_device_and_queue(
         .unwrap();
     log::info!("created device");
 
-    let queue = device.get_device_queue(queue_family_index, 0);
-    log::info!("fetched queue");
+    let queue = device.get_device_queue(main_queue_family_index, 0);
+    log::info!("fetched main graphics queue");
 
-    (device, queue_family_index, queue)
+    let compute = opt_compute_queue_family_index.map(|family| {
+        let queue = device.get_device_queue(family, 0);
+        QueueFamilyAndQueue {
+            family,
+            queue,
+        }
+    });
+
+    let transfer = opt_transfer_queue_family_index.map(|family| {
+        let queue = device.get_device_queue(family, 0);
+        QueueFamilyAndQueue {
+            family,
+            queue,
+        }
+    });
+
+    log::info!("has dedicated async-compute queue: {}", compute.is_some());
+    log::info!("has dedicated async-transfer queue: {}", transfer.is_some());
+    
+
+    (device, DeviceQueues {
+        main: QueueFamilyAndQueue {
+            family: main_queue_family_index,
+            queue,
+        },
+        compute,
+        transfer,
+    })
 }
