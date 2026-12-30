@@ -446,11 +446,15 @@ impl InnerGraphicsContext {
         self.graphics_submission_slots.wait_and_destroy(&self.device, self.pool, &mut allocator);
 
         if let Some(compute) = self.dedicated_compute_submission_slots {
-            compute.wait_and_destroy(&self.device, self.dedicated_compute_queue_context.unwrap().command_pool, &mut allocator);
+            let dedicated_cmd_pool = self.dedicated_compute_queue_context.unwrap().command_pool;
+            compute.wait_and_destroy(&self.device, dedicated_cmd_pool, &mut allocator);
+            self.device.destroy_command_pool(dedicated_cmd_pool, None);
         }
 
         if let Some(transfer) = self.dedicated_transfer_submission_slots {
-            transfer.wait_and_destroy(&self.device, self.dedicated_transfer_queue_context.unwrap().command_pool, &mut allocator);
+            let dedicated_cmd_pool = self.dedicated_transfer_queue_context.unwrap().command_pool;
+            transfer.wait_and_destroy(&self.device, dedicated_cmd_pool, &mut allocator);
+            self.device.destroy_command_pool(dedicated_cmd_pool, None);
         }
 
         drop(allocator);
@@ -591,7 +595,6 @@ impl InnerGraphicsContext {
 
     pub unsafe fn acquire(
         &mut self,
-        frame_count: &mut u64,
         was_resized: &mut bool,
         // mut recreate_swapchain_callback: impl FnOnce(),
         // mut callback: impl FnOnce(),
@@ -629,7 +632,6 @@ impl InnerGraphicsContext {
             log::error!("wait on fence err: {:?}", err);
         } else {
             per_frame_data.query_pools.try_import_query_data(&self.device, self.timestamp_period);
-            // self.stats.import_data(self.frame_count, &self.device, query_pool, self.timestamp_period);
         }
 
         self.recompiler.try_wait(&self.device, &mut self.graphics_pipelines, &mut self.compute_pipelines);
@@ -681,7 +683,7 @@ impl InnerGraphicsContext {
     }
 
     // returns true if we should recreate the swapchain immediately
-    pub unsafe fn present(&mut self, mut info: SwapchainPresentInfo, frame_count: &mut u64) -> bool {
+    pub unsafe fn present(&mut self, mut info: SwapchainPresentInfo) -> bool {
         let timeline_semaphore = &mut info.per_frame_data.timeline_semaphore; 
         let present_complete_semaphore = info.per_frame_data.present_complete_semaphore.unwrap();
         let render_finished_semaphore = info.render_finished_semaphore;
@@ -739,8 +741,6 @@ impl InnerGraphicsContext {
             .unwrap();
 
         self.graphics_submission_slots.give_back(info.per_frame_data);
-        
-        *frame_count += 1;
         suboptimal
     }
 
@@ -815,7 +815,7 @@ impl InnerGraphicsContext {
 
     pub unsafe fn acquire_present_per_frame_loop(
         &mut self, 
-        callback: impl FnOnce(&InnerGraphicsContext, &mut FrameInFlightAcquireInfo),
+        callback: impl FnOnce(&mut InnerGraphicsContext, &mut FrameInFlightAcquireInfo),
     ) {
         let mut data = self.acquire_no_swapchain();
         callback(self, &mut data);
@@ -826,7 +826,7 @@ impl InnerGraphicsContext {
 
 #[test]
 fn create_context() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Trace).try_init();
     
     unsafe {
         let context = InnerGraphicsContext::new(None, ContextSettings::testing());
@@ -836,7 +836,7 @@ fn create_context() {
 
 #[test]
 fn create_context_test_loop() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Trace).try_init();
     
     unsafe {
         let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
@@ -859,12 +859,11 @@ fn create_context_test_loop() {
 
 #[test]
 fn create_context_test_loop_multiple() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Trace).try_init();
     
     unsafe {
         let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
         let frames_in_flight = context.graphics_submission_slots.len();
-        let mut frame_count = 0u64;
         
         for _ in 0..frames_in_flight {
             context.acquire_present_per_frame_loop(|ctx, fif| {
@@ -887,13 +886,12 @@ fn create_context_test_loop_multiple() {
 
 #[test]
 fn create_context_test_task_graph() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Trace).try_init();
     
     unsafe {
         let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
         let frames_in_flight = context.graphics_submission_slots.len();
-        let mut frame_count = 0u64;
-        
+
         let buffer = crate::buffer::create_buffer_gpu_default_flags(&context, 4, "");
 
         for _ in 0..frames_in_flight {
@@ -931,7 +929,7 @@ fn create_context_test_task_graph() {
 
 #[test]
 fn create_context_test_sparse_buffer() {
-    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Warn).try_init();
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Trace).try_init();
     
     unsafe {
         let mut ctx = InnerGraphicsContext::new(None, ContextSettings::testing());
@@ -987,5 +985,53 @@ fn create_context_test_sparse_buffer() {
         sparse_buffer.destroy(&ctx.device, &mut ctx.allocator.lock().unwrap());
                 
         ctx.destroy();
+    }
+}
+
+
+#[test]
+fn create_context_test_task_graph_readback() {
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Trace).try_init();
+    
+    unsafe {
+        let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
+        let frames_in_flight = context.graphics_submission_slots.len();
+        
+        let readback_buffer = crate::buffer::create_buffer_with_location_with_flags_super(&context, 4, "", vk::BufferUsageFlags::empty(), gpu_allocator::MemoryLocation::GpuToCpu);
+
+        const DATA_TO_WRITE: &'static [u8] = &[67, 67, 42, 0];
+
+        for _ in 0..frames_in_flight {
+            context.acquire_present_per_frame_loop(|ctx, fif| {
+                let cmd = fif.per_frame_data.cmd;
+
+                let mut task_graph = crate::task_graph::TaskGraph::<()>::default();
+                
+                let resource = crate::task_graph::VirtualBuffer("buffer");
+                task_graph.add(crate::task_graph::TransferTaskBuilder::write_buffer(resource, DATA_TO_WRITE.to_vec()));
+
+                let compiled = task_graph.compile();                
+                
+                let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                ctx.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+                ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+                fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
+
+                compiled.execute(HashMap::from_iter(std::iter::once((resource, readback_buffer.buffer))), HashMap::new(), ctx, &mut fif.per_frame_data, &mut ());
+
+                ctx.device.end_command_buffer(cmd).unwrap();
+            });
+        }
+
+        context.device.device_wait_idle().unwrap();
+
+        let bytes = readback_buffer.allocation.mapped_slice().unwrap();
+        assert!(bytes.len() >= 4);
+        assert_eq!(&bytes[0..4], DATA_TO_WRITE);
+
+        readback_buffer.destroy(&context.device, &mut context.allocator.lock().unwrap());
+                
+        context.destroy();
     }
 }

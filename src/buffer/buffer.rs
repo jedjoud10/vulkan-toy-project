@@ -79,6 +79,7 @@ pub unsafe fn create_buffer_with_location_with_flags_temporary(
     let device_memory = allocation.memory();
     device.bind_buffer_memory(buffer, device_memory, allocation.offset()).unwrap();
     log::trace!("created buffer '{}' of size {}", name, bytes_formatted.display().si());
+    log::trace!("(actually allocated {})", bytesize::ByteSize::b(requirements.size as u64).display().si());
 
     
     let info = vk::BufferDeviceAddressInfo::default()
@@ -95,46 +96,13 @@ pub unsafe fn create_buffer_with_location_with_flags(
     flags: vk::BufferUsageFlags,
     location: gpu_allocator::MemoryLocation
 ) -> Buffer {
-    let bytes_formatted = bytesize::ByteSize::b(size as u64);
-    log::trace!("creating buffer '{}' ({})", name, bytes_formatted.display().si());
-    let buffer_create_info = vk::BufferCreateInfo::default()
-        .flags(vk::BufferCreateFlags::DEVICE_ADDRESS_CAPTURE_REPLAY)
-        .usage(flags)
-        .sharing_mode(vk::SharingMode::EXCLUSIVE)
-        .size(size as u64);
-
-    // TODO: use a user-side sub-allocator for buffers to avoid doing the expensive API call
-    let buffer = ctx.device.create_buffer(&buffer_create_info, None).unwrap();
-
-    let mut requirements = ctx.device.get_buffer_memory_requirements(buffer);
-    requirements.alignment = requirements.alignment.max(MIN_BUFFER_ALIGNMENT); 
-
-    let mut allocator = ctx.allocator.lock().unwrap();
-
-    let allocation = allocator
-        .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
-            name: &format!("{name} allocation"),
-            requirements,
-            linear: true,
-            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
-            location,
-        })
-        .unwrap();
-
-    crate::debug::set_object_name(buffer, &ctx.debug_marker, name);
-    
-    let device_memory = allocation.memory();
-    ctx.device.bind_buffer_memory(buffer, device_memory, allocation.offset()).unwrap();
-    
-    log::trace!("created buffer '{}' of size {}", name, bytes_formatted.display().si());
-
-    
-    let info = vk::BufferDeviceAddressInfo::default()
-        .buffer(buffer);
-    let address = ctx.device.get_buffer_device_address(&info);
+    let (buffer, allocation, address) = create_buffer_with_location_with_flags_temporary(&ctx.device, &ctx.allocator, &ctx.debug_marker, size, name, flags, location);
 
     Buffer {
-        buffer, allocation, address, size
+        buffer,
+        allocation,
+        address,
+        size,
     }
 }
 

@@ -392,7 +392,7 @@ impl InternalApp {
     }
 
     pub unsafe fn render(&mut self, delta: f32, elapsed: f32) {
-        let acquire = self.context.acquire(&mut self.frame_count, &mut self.was_resized);
+        let acquire = self.context.acquire(&mut self.was_resized);
     
         let data = if let Some(acquire) = acquire {
             acquire
@@ -1336,7 +1336,8 @@ impl InternalApp {
             render_finished_semaphore,
             per_frame_data,
             acquired_swapchain_image_index,
-        }, &mut self.frame_count);
+        });
+        self.frame_count += 1;
 
         if suboptimal { 
             self.recreate_swapchain();
