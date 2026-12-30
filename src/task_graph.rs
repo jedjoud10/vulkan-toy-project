@@ -23,7 +23,7 @@ impl VirtualizedResources {
     }
 }
 
-pub type TaskCallback<U> = Box<dyn FnOnce(&crate::context::GraphicsContext, &mut crate::per_frame_data::PerFrameData, &VirtualizedResources, &U)>;
+pub type TaskCallback<U> = Box<dyn FnOnce(&crate::context::GraphicsContext, &mut crate::submission_slot::SubmissionSlot, &VirtualizedResources, &U)>;
 
 #[derive(Default)]
 pub enum TaskType {
@@ -124,7 +124,7 @@ impl<U> ComputeTaskBuilder<U> {
         self.0.task_debug_name = name;
         self
     }
-    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &mut crate::per_frame_data::PerFrameData, &VirtualizedResources, &U) + 'static) -> Self {
+    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &mut crate::submission_slot::SubmissionSlot, &VirtualizedResources, &U) + 'static) -> Self {
         self.0.callback = Some(Box::new(task));
         self
     }
@@ -182,7 +182,7 @@ impl<U> GraphicsTaskBuilder<U> {
         self.0.task_debug_name = name;
         self
     }
-    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &mut crate::per_frame_data::PerFrameData, &VirtualizedResources, &U) + 'static) -> Self {
+    pub fn set_function(mut self, task: impl FnOnce(&crate::context::GraphicsContext, &mut crate::submission_slot::SubmissionSlot, &VirtualizedResources, &U) + 'static) -> Self {
         self.0.callback = Some(Box::new(task));
         self
     }
@@ -757,7 +757,7 @@ impl<U> CompiledTaskGraph<U> {
         buffers: HashMap<VirtualBuffer, lye::vk::Buffer>,
         images: HashMap<VirtualImage, PhysicalImage>,
         ctx: &crate::context::InnerGraphicsContext,
-        fif: &mut crate::per_frame_data::PerFrameData,
+        fif: &mut crate::submission_slot::SubmissionSlot,
         user_data: &U,
     ) {
         let mut current_task_pass_index = 0usize;

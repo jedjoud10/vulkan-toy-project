@@ -51,7 +51,7 @@ impl Texture {
         }
     }
 
-    pub fn add_mip_views_to_allocator(&self, bindless_allocator: &mut crate::per_frame_data::BindlessImageAllocator) -> u32 {
+    pub fn add_mip_views_to_allocator(&self, bindless_allocator: &mut crate::submission_slot::BindlessImageAllocator) -> u32 {
         let old = bindless_allocator.current();
         for image_view in self.mip_views.as_ref().unwrap().iter() {
             bindless_allocator.push(*image_view);

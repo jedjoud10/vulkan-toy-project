@@ -5,7 +5,7 @@ use gpu_allocator::vulkan::Allocator;
 use image::{EncodableLayout, GenericImage, GenericImageView};
 
 use bitflags::bitflags;
-use crate::{assets, context::GraphicsContext, others, per_frame_data, texture::{self, Texture, create_texture}};
+use crate::{assets, context::GraphicsContext, others, submission_slot, texture::{self, Texture, create_texture}};
 
 bitflags! {
     #[derive(Clone, Copy, Pod, Zeroable)]
@@ -218,7 +218,7 @@ impl Material {
         self.tex2.destroy(device, allocator);
     }
     
-    pub fn add_per_frame_sampled_images(&mut self, sampled_image_infos: &mut per_frame_data::BindlessImageAllocator) {
+    pub fn add_per_frame_sampled_images(&mut self, sampled_image_infos: &mut submission_slot::BindlessImageAllocator) {
         self.base_index = sampled_image_infos.current();
 
         sampled_image_infos.push(self.tex1.view);

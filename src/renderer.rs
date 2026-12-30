@@ -23,7 +23,7 @@ use crate::debug_text;
 use crate::input::Button;
 use crate::input::Input;
 use crate::material::Material;
-use crate::per_frame_data;
+use crate::submission_slot;
 use crate::task_graph::ComputeTaskBuilder;
 use crate::task_graph::VirtualImage;
 use crate::terrain;
@@ -45,7 +45,7 @@ use crate::pipeline;
 use crate::skybox;
 use crate::buffer;
 use crate::others;
-use crate::per_frame_data::PerFrameData;
+use crate::submission_slot::SubmissionSlot;
 use crate::render_targets_data::RenderTargetsData;
 
 const COMPUTE_POST_PROCESS: &str = "compute_post_process";
@@ -163,10 +163,10 @@ impl InternalApp {
 
         let mut ctx = crate::context::GraphicsContext::new(surface_settings, context_settings);
 
-        for i in 0..ctx.frames_in_flight.len() {
+        for i in 0..ctx.graphics_submission_slots.len() {
             let chunk_generation: crate::terrain::PerFrameChunkGenerationData = crate::terrain::PerFrameChunkGenerationData::create(&ctx);
 
-            let per_frame_data: &mut PerFrameData = ctx.frames_in_flight[i].as_mut().unwrap();
+            let per_frame_data: &mut SubmissionSlot = &mut ctx.graphics_submission_slots[i];
             per_frame_data.other_data.insert(TypeId::of::<crate::terrain::PerFrameChunkGenerationData>(), Box::new(chunk_generation));
         }
 
@@ -406,14 +406,13 @@ impl InternalApp {
             swapchain_image_view,
             render_finished_semaphore,
             acquired_swapchain_image_index,
-            frame_in_flight_index,
             mut per_frame_data,
             wait_fence_duration,
             acquire_swapchain_duration,
             ..
         } = data;
 
-        let PerFrameData {
+        let SubmissionSlot {
             main_descriptor_set,
             cmd,
             scratch_buffer,
@@ -435,7 +434,7 @@ impl InternalApp {
 
         let chunk_generation = disjoint[0].take().unwrap().downcast_mut::<crate::terrain::PerFrameChunkGenerationData>().unwrap();        
 
-        let mut storage_images_allocator = per_frame_data::BindlessImageAllocator::new();
+        let mut storage_images_allocator = submission_slot::BindlessImageAllocator::new();
         storage_images_allocator.push(swapchain_image_view);
         storage_images_allocator.push(self.render_targets.rendered_image.view);
         storage_images_allocator.push(self.skybox.skybox_array_image_view);
@@ -451,14 +450,14 @@ impl InternalApp {
         let bloom_storage_images_start_index = self.render_targets.bloom_image.add_mip_views_to_allocator(&mut storage_images_allocator);
 
         // create bindless descriptor write for storage buffers
-        let mut storage_buffer_allocator = per_frame_data::BindlessBufferAllocator::new();
+        let mut storage_buffer_allocator = submission_slot::BindlessBufferAllocator::new();
         storage_buffer_allocator.push(self.uniform_buffer.buffer);
         storage_buffer_allocator.push(self.debug_text.buffer.buffer);
         storage_buffer_allocator.push(vk::Buffer::null());
         storage_buffer_allocator.push(self.materials_buffer.buffer);
         
         // create bindless descriptor write for image samplers
-        let mut sampled_images_allocator = per_frame_data::PerFrameAllocator::new();
+        let mut sampled_images_allocator = submission_slot::PerFrameAllocator::new();
         sampled_images_allocator.push(self.skybox.skybox_image_view);
         sampled_images_allocator.push(self.skybox.ambient_skybox_image_view);
         sampled_images_allocator.push(self.skybox.clouds_image_view);
@@ -1337,7 +1336,6 @@ impl InternalApp {
             render_finished_semaphore,
             per_frame_data,
             acquired_swapchain_image_index,
-            frame_in_flight_index,
         }, &mut self.frame_count);
 
         if suboptimal { 
@@ -1381,10 +1379,8 @@ impl InternalApp {
         self.tlas.destroy(&self.context.acceleration_structure_device, &self.context.device, &mut allocator);
         log::info!("destroyed TLAS");
 
-        for frame_in_flight in self.context.frames_in_flight.iter_mut() {
-            let per_frame_data = frame_in_flight.as_mut().unwrap();
-
-            let chunk_generation = per_frame_data.other_data.remove(&TypeId::of::<crate::terrain::PerFrameChunkGenerationData>()).unwrap();
+        for frame_in_flight in self.context.graphics_submission_slots.iter_mut() {
+            let chunk_generation = frame_in_flight.other_data.remove(&TypeId::of::<crate::terrain::PerFrameChunkGenerationData>()).unwrap();
             let chunk_generation = chunk_generation.downcast::<crate::terrain::PerFrameChunkGenerationData>().unwrap();
             chunk_generation.destroy(&self.context.device, self.context.pool, &mut allocator);
         }

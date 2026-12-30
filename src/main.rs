@@ -17,7 +17,7 @@ mod renderer;
 mod skybox;
 mod others;
 mod render_targets_data;
-mod per_frame_data;
+mod submission_slot;
 mod samplers;
 mod query_pools;
 mod material;

@@ -4,14 +4,101 @@ use lye::vk;
 use gpu_allocator::vulkan::Allocator;
 use crate::{buffer, others::self, query_pools, timeline_semaphore::TimelineSemaphore};
 
+pub struct SubmissionContainer {
+    pub slots: Vec<Option<SubmissionSlot>>,
+    pub next_slot_to_take: usize,
+}
+impl SubmissionContainer {
+    pub unsafe fn wait_and_destroy(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut gpu_allocator::vulkan::Allocator) {
+        
+        log::info!("waiting for all submission slot fences...");
+        let fences = self.slots.iter().map(|x| x.as_ref().unwrap().end_fence).collect::<Vec<_>>();
+        device
+            .wait_for_fences(&fences, true, u64::MAX)
+            .unwrap();
 
+        for frame in self.slots.into_iter() {
+            frame.unwrap().destroy_everything(&device, cmd_pool, allocator);
+        }
+    }
 
+    // TODO: wuh? why do we need to destroy previous semaphores and re-create them? wuh?
+    pub unsafe fn destroy_old_present_complete_semaphore_replace(&mut self, device: &lye::Device) {
+        for frame in self.slots.iter_mut() {
+            let frame = frame.as_mut().unwrap();
+            
+            if let Some(present_complete_semaphore) = frame.present_complete_semaphore {
+                device.destroy_semaphore(present_complete_semaphore, None);
+                frame.present_complete_semaphore = Some(device.create_semaphore(&Default::default(), None).unwrap());
+            }
+        }
+    }
+
+    pub fn take(&mut self) -> SubmissionSlot {
+        self.slots[self.next_slot_to_take].take().unwrap()
+    }
+
+    pub fn give_back(&mut self, slot: SubmissionSlot) {
+        self.slots[self.next_slot_to_take] = Some(slot);
+        self.next_slot_to_take += 1;
+        self.next_slot_to_take = self.next_slot_to_take % self.slots.len();
+    }
+    
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+    
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut SubmissionSlot> {
+        self.slots.iter_mut().map(|x| x.as_mut().unwrap())
+    }
+}
+
+impl std::ops::Index<usize> for SubmissionContainer {
+    type Output = SubmissionSlot;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        self.slots[index].as_ref().unwrap()
+    }
+} 
+
+impl std::ops::IndexMut<usize> for SubmissionContainer {
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        self.slots[index].as_mut().unwrap()
+    }
+} 
+
+pub unsafe fn create_submission_container(
+    device: &lye::Device,
+    debug_marker: &Option<lye::ext::debug_utils::Device>,
+    command_pool: vk::CommandPool,
+    descriptor_pool: vk::DescriptorPool,
+    main_descriptor_set_layout: vk::DescriptorSetLayout,
+    allocator: &std::sync::Mutex<gpu_allocator::vulkan::Allocator>,
+    slots: usize,
+    create_present_complete_semaphore: bool,
+) -> SubmissionContainer {
+    let slots = (0..(slots)).into_iter().map(|slot_index| {
+        Some(SubmissionSlot::create_per_frame_data(
+            device,
+            allocator,
+            descriptor_pool,
+            command_pool,
+            main_descriptor_set_layout,
+            debug_marker,
+            create_present_complete_semaphore,
+            slot_index
+        ))
+    }).collect::<Vec<Option<SubmissionSlot>>>();
+
+    SubmissionContainer {
+        next_slot_to_take: 0,
+        slots,
+    }
+}
 
 // TODO: how do we store? "readback callbacks" or simply readbacks for data stored in the per-frame-data?. We can store a list of <Box dyn FnOnce> but that might be inneficient
 // currently, this is stored using a type ID and a Box<dyn Any>
-// TODO: rename this, as `PerFrameData` is misleading. This is not tied to the frame or anything frame/swapchain/surface-related. It is just a ring-buffer, a way to upload/download data to/from the GPU while it executes previous commands
-// It behaves like an "async interface" to the GPU
-pub struct PerFrameData {
+pub struct SubmissionSlot {
     pub main_descriptor_set: vk::DescriptorSet,
     pub end_fence: vk::Fence,
     pub cmd: vk::CommandBuffer,    
@@ -19,10 +106,11 @@ pub struct PerFrameData {
     pub scratch_buffer: buffer::ScratchBuffer,
     pub present_complete_semaphore: Option<vk::Semaphore>,
     pub timeline_semaphore: TimelineSemaphore,
+    pub slot_index: usize,
     pub other_data: HashMap<TypeId, Box<dyn Any + Sync + Send + 'static>>,
 }
 
-impl PerFrameData {
+impl SubmissionSlot {
     pub unsafe fn create_per_frame_data(
         device: &lye::Device,
         allocator: &std::sync::Mutex<gpu_allocator::vulkan::Allocator>,
@@ -31,6 +119,7 @@ impl PerFrameData {
         main_descriptor_set_layout: vk::DescriptorSetLayout,
         debug_marker: &crate::debug::DebugMarker,
         create_present_complete_semaphore: bool,
+        slot_index: usize,
     ) -> Self {
         let present_complete_semaphore = create_present_complete_semaphore.then(|| {
            device
@@ -72,6 +161,7 @@ impl PerFrameData {
             query_pools,
             scratch_buffer: buffer::ScratchBuffer::new(device, allocator, debug_marker),
             other_data: HashMap::new(),
+            slot_index,
         }
     }
 
