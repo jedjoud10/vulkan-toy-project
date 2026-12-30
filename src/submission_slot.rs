@@ -7,6 +7,8 @@ use crate::{buffer, others::self, query_pools, timeline_semaphore::TimelineSemap
 pub struct SubmissionContainer {
     pub slots: Vec<Option<SubmissionSlot>>,
     pub next_slot_to_take: usize,
+    pub queue_family_index: u32,
+    pub queue: vk::Queue,
 }
 impl SubmissionContainer {
     pub unsafe fn wait_and_destroy(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut gpu_allocator::vulkan::Allocator) {
@@ -51,6 +53,76 @@ impl SubmissionContainer {
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut SubmissionSlot> {
         self.slots.iter_mut().map(|x| x.as_mut().unwrap())
     }
+
+
+
+    // TODO: how should we represent this? We can add a type to the context which specifies whether or not it is a windowed or headless context
+    // this could allow us to just have `acquire` and `present` methods that use either a FrameInFlightInFlight type or Swapchhain type
+    pub unsafe fn acquire_start_record(
+        &mut self,
+        device: &lye::Device
+    ) -> SubmissionSlot {
+        let mut slot = self.take();
+        let end_fence = slot.end_fence;
+
+        let signal_value = slot.timeline_semaphore.value();
+        let semaphores = [*slot.timeline_semaphore];
+        let values = [signal_value];
+        let wait_info = vk::SemaphoreWaitInfo::default()
+            .semaphores(&semaphores)
+            .values(&values);
+        device.wait_semaphores(&wait_info, u64::MAX).unwrap();
+
+        if let Err(err) = device.wait_for_fences(&[end_fence], true, u64::MAX) {
+            panic!("wait on fence err: {:?}", err);
+        }
+        
+        device.reset_fences(&[end_fence]).unwrap();
+
+        let cmd = slot.cmd;
+        let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+        device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+        
+        slot.scratch_buffer.begin_of_cmd_recording(self.queue_family_index, &device, cmd);
+
+        slot
+    }
+    
+    pub unsafe fn end_record_submit(&mut self, mut slot: SubmissionSlot, device: &lye::Device) {
+        device.end_command_buffer(slot.cmd).unwrap();
+
+        let timeline_semaphore = &mut slot.timeline_semaphore; 
+
+        let signal_value = timeline_semaphore.next_value();
+
+        let timeline_semaphores = [**timeline_semaphore];
+
+        let cmd = slot.cmd;
+        let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS];
+
+
+        // https://github.com/pannapudi/myndgera/blob/main/src/vulkan/swapchain.rs
+        let wait_semaphore_infos = [];
+        let signal_semaphore_infos = [
+            vk::SemaphoreSubmitInfo::default()
+                .semaphore(**timeline_semaphore)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
+                .value(signal_value),
+        ];
+
+        let cmd_buffer_info = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
+        let submit_info = vk::SubmitInfo2::default()
+            .command_buffer_infos(&cmd_buffer_info)
+            .signal_semaphore_infos(&signal_semaphore_infos)
+            .wait_semaphore_infos(&wait_semaphore_infos);
+        device
+            .queue_submit2(self.queue, &[submit_info], slot.end_fence)
+            .unwrap();
+
+        self.give_back(slot);
+    }
 }
 
 impl std::ops::Index<usize> for SubmissionContainer {
@@ -76,6 +148,8 @@ pub unsafe fn create_submission_container(
     allocator: &std::sync::Mutex<gpu_allocator::vulkan::Allocator>,
     slots: usize,
     create_present_complete_semaphore: bool,
+    queue: vk::Queue,
+    queue_family_index: u32,
 ) -> SubmissionContainer {
     let slots = (0..(slots)).into_iter().map(|slot_index| {
         Some(SubmissionSlot::create_per_frame_data(
@@ -93,6 +167,8 @@ pub unsafe fn create_submission_container(
     SubmissionContainer {
         next_slot_to_take: 0,
         slots,
+        queue_family_index,
+        queue,
     }
 }
 

@@ -315,7 +315,9 @@ impl InnerGraphicsContext {
             main_descriptor_set_layout,
             &allocator,
             frames_in_flight,
-            true
+            true,
+            queue,
+            queue_family_index,
         );
         log::info!("created {} frames in flight structures", graphics_submission_slots.slots.len());
 
@@ -328,7 +330,9 @@ impl InnerGraphicsContext {
                 main_descriptor_set_layout,
                 &allocator,
                 3,
-                false
+                false,
+                r.queue,
+                r.queue_family_index
             )
         });       
         
@@ -341,7 +345,9 @@ impl InnerGraphicsContext {
                 main_descriptor_set_layout,
                 &allocator,
                 3,
-                false
+                false,
+                r.queue,
+                r.queue_family_index
             )
         });
 
@@ -1033,5 +1039,62 @@ fn create_context_test_task_graph_readback() {
         readback_buffer.destroy(&context.device, &mut context.allocator.lock().unwrap());
                 
         context.destroy();
+    }
+}
+
+
+#[test]
+fn create_context_record_on_compute_queue() {
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Trace).try_init();
+    
+    unsafe {
+        let mut context = InnerGraphicsContext::new(None, ContextSettings::testing());
+        let frames_in_flight = context.graphics_submission_slots.len();
+        
+        const DATA_TO_WRITE: &'static [u8] = &[67, 67, 42, 0];
+
+        for _ in 0..frames_in_flight {
+            context.acquire_present_per_frame_loop(|ctx, fif| {
+                let cmd = fif.per_frame_data.cmd;
+                
+                let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+                ctx.device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
+                ctx.device.begin_command_buffer(cmd, &cmd_buffer_begin_info).unwrap();
+                fif.per_frame_data.scratch_buffer.begin_of_cmd_recording(ctx.queue_family_index, &ctx.device, cmd);
+
+                ctx.device.end_command_buffer(cmd).unwrap();
+
+                // this automatically starts the cmd recording
+                let container = ctx.dedicated_compute_submission_slots.as_mut().unwrap();
+                let compute_slot = container.acquire_start_record(&ctx.device);
+                let compute_cmd = compute_slot.cmd;
+
+                // this automatically stops the cmd buffer recording
+                container.end_record_submit(compute_slot, &ctx.device);
+            });
+        }
+        
+        context.destroy();
+    }
+}
+
+
+#[test]
+fn create_context_alternative_acquire_submit_loop() {
+    env_logger::builder().is_test(true).filter_level(log::LevelFilter::Trace).try_init();
+    
+    unsafe {
+        let mut ctx = InnerGraphicsContext::new(None, ContextSettings::testing());
+        let frames_in_flight = ctx.graphics_submission_slots.len();
+        
+        const DATA_TO_WRITE: &'static [u8] = &[67, 67, 42, 0];
+
+        for _ in 0..frames_in_flight {
+            let slot = ctx.graphics_submission_slots.acquire_start_record(&ctx.device);
+            ctx.graphics_submission_slots.end_record_submit(slot, &ctx.device);
+        }
+        
+        ctx.destroy();
     }
 }
