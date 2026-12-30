@@ -1,1 +1,3 @@
 /target
+# TODO: how to ship compiled SPIRV shaders without having to cause extremely large diffs when we work on util files?
+**/compiled_shaders

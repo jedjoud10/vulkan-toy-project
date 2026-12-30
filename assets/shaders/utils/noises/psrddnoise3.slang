@@ -1,8 +1,6 @@
 #include "glsl.slang"
 #include "commons.slang"
 
-typedef float3x3 mat3 
-
 //
 // psrddnoise3.glsl
 //

@@ -30,7 +30,7 @@
 // Insane = 10+
 // There is not really a reason to go any higher than 16,
 // detail may be limited by 32-Bit Floating-Point Precision
-#define octaves 3
+#define octaves 4
 
 // ##### Constants #####
 
@@ -63,8 +63,8 @@ float fbm3(vec3 pos) {
 
         // value += noise(pos*scale, i)*atten;
         value += density * atten;
-        scale *= 4.0;
-        atten *= 0.45;
+        scale *= 3.0;
+        atten *= 0.65;
 
         pos = vec3(rotate(pos.xz, pi * 0.25), pos.y).xzy;
     }
@@ -101,9 +101,9 @@ float sample_volume(in vec3 pos) {
     float density = fbm3((pos - 300) * 0.00015 * scale + uniforms.time * 0.002);
     density = dsmoothstep2(0.3, 1.2, density+0.4);
     float height_factor = (abs(pos.y - 400) * 0.01);
-    density = min(density, density+sample_density_baked_texture(pos * 0.002)*0.15);
+    // density = min(density, density+sample_density_baked_texture(pos * 0.002)*0.15);
     
-    return max(density - height_factor * 0.4, 0) * 0.40;
+    return max(density - height_factor * 0.4, 0) * 0.20;
 }
 
 float3 sample_grad(in vec3 pos) {
