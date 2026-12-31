@@ -171,7 +171,7 @@ impl InternalApp {
         }
         */
         let dedicated_compute_container = ctx.dedicated_compute_submission_slots.as_ref().unwrap();
-        dedicated_compute_container.add_other_data_by(|_| crate::terrain::PerFrameChunkGenerationData::create(&ctx));
+        dedicated_compute_container.add_other_data_with(|_| crate::terrain::PerFrameChunkGenerationData::create(&ctx));
 
         let skybox = skybox::create_skybox(&ctx);
         log::info!("created skybox");
@@ -311,7 +311,7 @@ impl InternalApp {
     pub unsafe fn pre_render(&mut self, delta: f32) -> ControlFlow<()> {
         let size = self.window.inner_size().cast::<f32>();
 
-        self.player.update_input(&self.input, delta);
+        <CurrentPlayer as Movement>::update_input(&mut self.player, &self.input, delta);
 
         let physics_tick_delta = 1f32/60f32;
         while self.ticker > physics_tick_delta {
@@ -1384,14 +1384,10 @@ impl InternalApp {
         self.tlas.destroy(&self.context.acceleration_structure_device, &self.context.device, &mut allocator);
         log::info!("destroyed TLAS");
 
-        todo!();
-        /*
-        for frame_in_flight in self.context.graphics_submission_slots.iter_mut() {
-            let chunk_generation = frame_in_flight.other_data.remove(&TypeId::of::<crate::terrain::PerFrameChunkGenerationData>()).unwrap();
-            let chunk_generation = chunk_generation.downcast::<crate::terrain::PerFrameChunkGenerationData>().unwrap();
+        let dedicated_compute_container = self.context.dedicated_compute_submission_slots.as_ref().unwrap();
+        dedicated_compute_container.remove_other_data_with::<crate::terrain::PerFrameChunkGenerationData>(|chunk_generation| {
             chunk_generation.destroy(&self.context.device, self.context.pool, &mut allocator);
-        }
-        */
+        });
 
         drop(allocator);
         

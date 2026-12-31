@@ -43,6 +43,14 @@ impl Movement for crate::vehicle::Vehicle {
         self.update_input(input);
     }
 
+    fn update_last_state(&mut self) {
+        self.last_state = self.current_state.clone();
+    }
+
+    fn update_frame(&mut self, interp: f32, delta: f32) {
+        self.update_frame(interp, delta);
+    }
+
     fn update_physics(&mut self, physics_world: &mut rapier3d::prelude::PhysicsWorld, physics_delta: f32) {
         self.update_physics(physics_world, physics_delta);
     }
@@ -67,6 +75,14 @@ impl Movement for crate::player::Player {
 
     fn update_input(&mut self, input: &crate::input::Input, delta: f32) {
         self.update_input(input);
+    }
+
+    fn update_last_state(&mut self) {
+        self.last_state = self.current_state.clone();
+    }
+
+    fn update_frame(&mut self, interp: f32, delta: f32) {
+        self.update_frame(interp, delta);
     }
 
     fn update_physics(&mut self, physics_world: &mut rapier3d::prelude::PhysicsWorld, physics_delta: f32) {

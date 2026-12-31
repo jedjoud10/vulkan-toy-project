@@ -18,6 +18,8 @@ struct PushConstants {
     uint _padding;
 }
 
+// TODO(OPTIMIZE): even with async-compute, if this takes a significant portion of compute, then the entire frame slows down as well
+// we should maybe implement a sparse world-size baked noise region texture system using sparse textures perhaps. bake high-quality FBM noise (either 3D or 2D) at world scale, and then sample it here in the density shader
 float fbm(float3 world) {
     float amplitude = 1;
     float result = 0;
@@ -27,7 +29,8 @@ float fbm(float3 world) {
 
         float3 octave_offset = hash33(float3(i) * float3(12.345, 40.32, 50.543)) * 1000.0;
 
-        float l = snoise(world + octave_offset) * amplitude;
+        // float l = snoise(world + octave_offset) * amplitude;
+        float l = noise(world.xz * 3 + octave_offset.xz) * amplitude;
         // l = smoothstep(-1, 0, l) * amplitude;
 
         result += l;
@@ -59,10 +62,10 @@ void main(uint3 id: SV_DispatchThreadID, uniform PushConstants pc) {
     float3 warp_scale = float3(1, 0, 1) * 0.0001;
     float3 warp = float3(snoise(p * warp_scale), snoise(p * warp_scale + 43.23), snoise(p * warp_scale - 54.43435)) * 0.1;
 
-    float d = fbm(p * 0.0001 * float3(1,0.3,1) + warp*3.8);
+    float d = fbm(p * 0.0001 * float3(1,0.3,1) + warp*0.8);
     d = smoothstep(-1, .3, d + 0.2) * 2500;
     d += fbm(p * 0.001 * float3(1, 3, 1)) * 50.1;
-    d += p.y - 2400;
+    d += p.y - 1400;
 
     // d += srdnoise(p.xz, 0).x * 1;
 

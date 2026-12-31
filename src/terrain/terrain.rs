@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
 use gpu_allocator::vulkan::Allocator;
 use rayon::iter::ParallelIterator;
 
-use crate::{buffer, context::GraphicsContext, octree::{Node, Octree, OctreeDelta}, others, timeline_semaphore};
+use crate::{buffer, context::GraphicsContext, octree::{Node, Octree, OctreeDelta}, others, submission_slot, timeline_semaphore};
 
 use super::*;
 
@@ -107,6 +107,7 @@ impl Terrain {
         // let start = std::time::Instant::now();
         let compute_pipelines = &ctx.compute_pipelines;
         let container = ctx.dedicated_compute_submission_slots.as_ref().unwrap();
+        let tid = std::any::TypeId::of::<crate::terrain::PerFrameChunkGenerationData>();
     
         let active = container.try_acquire_start_record(&ctx.device, 0);
 
@@ -122,14 +123,6 @@ impl Terrain {
         let scratchy = &mut active.slot.scratch_buffer;
         let cmd = active.cmd;
         
-        /*
-        let hash_map = other_data;
-
-        let mut disjoint = hash_map.get_disjoint_mut([
-            &TypeId::of::<crate::terrain::PerFrameChunkGenerationData>(),
-        ]);
-
-        */
         let tid = std::any::TypeId::of::<crate::terrain::PerFrameChunkGenerationData>();
         let mut tmp = active.slot.other_data.get_mut(&tid);
         let chunk_generation = tmp.as_mut().unwrap().downcast_mut::<crate::terrain::PerFrameChunkGenerationData>().unwrap();        
@@ -157,10 +150,9 @@ impl Terrain {
 
         super::per_frame_data::try_readback_gpu_voxels(chunk_generation, &self.async_mesher);
 
-        let popped = if FORCE_ONE_CHUNK_PER_MULTI_CHUNK {
-            if let Some(p) = self.generate_data_chunks_queue.pop_front() { vec![p] } else { Vec::new() }
-        } else {
-            (0..NUM_MULTI_CHUNKS).into_iter().filter_map(|_| self.generate_data_chunks_queue.pop_front()).collect::<Vec<_>>()
+        let popped = {
+            let num = MAX_CHUNKS_POPPED_FOR_DISPATCH.min(NUM_MULTI_CHUNKS);
+            (0..num).into_iter().filter_map(|_| self.generate_data_chunks_queue.pop_front()).collect::<Vec<_>>()
         };
 
         let compute_queue_family_index = container.queue_family_index;
@@ -169,6 +161,7 @@ impl Terrain {
         }
         
         container.end_record_submit(active, &ctx.device);
+
         let end = std::time::Instant::now();
 
         // log::warn!("{}us", (end-start).as_micros());

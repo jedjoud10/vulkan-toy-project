@@ -1,5 +1,5 @@
 
-use std::sync::{Arc, Barrier, Weak};
+use std::sync::{Arc, Barrier, Mutex, Weak};
 
 use lye::{vk};
 use gpu_allocator::vulkan::Allocator;
@@ -10,7 +10,8 @@ use crate::{buffer, context::GraphicsContext};
 // indexed using utils::offset_to_index(offset, 4)
 pub struct PerFrameChunkGenerationData {
     pub readback_voxel_image: crate::texture_3d::Texture3D,
-    pub readback_voxel_buffer: Arc<buffer::Buffer>,
+    pub readback_voxel_buffer: buffer::Buffer,
+    pub cpu_readback_data: Arc<Mutex<Vec<f32>>>,
     pub multi_chunk_buffer: buffer::Buffer,
     pub pending_chunk_node_requests: Option<Vec<crate::octree::Node>>,
     pub readback_request_tx: crossbeam::channel::Sender<ReadbackRequest>,
@@ -37,13 +38,12 @@ impl PerFrameChunkGenerationData {
 
         let (readback_request_tx, readback_request_rx) = crossbeam::channel::unbounded::<ReadbackRequest>();
 
-        let readback_voxel_buffer = Arc::new(readback_voxel_buffer);
-        let clone = readback_voxel_buffer.clone();
+        let cpu_readback_data=  Arc::new(Mutex::new(vec![0f32; super::MULTI_CHUNK_TEXTURE_VOLUME]));
+        let clone = cpu_readback_data.clone();
 
         // TODO: ideally this wouldn't be stored here but rather in a "readback" struct or area in the PerFrameData
-        // we don't want to spool up threads for separate types of readback, they're all linked to the frame in flight anyways
         std::thread::spawn(move || {
-            loop {               
+            loop {            
                 if let Ok(readback_request) = readback_request_rx.recv() {
                     handle_readback_multi_chunk_data(readback_request, &clone)
                 }
@@ -55,27 +55,31 @@ impl PerFrameChunkGenerationData {
             readback_voxel_buffer,
             multi_chunk_buffer,
             pending_chunk_node_requests: None,
-
+            cpu_readback_data,
             readback_request_tx,
         }
     }
 
     pub unsafe fn destroy(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut Allocator) {
         self.readback_voxel_image.destroy(device, allocator);
-        // self.readback_voxel_buffer.destroy(device, allocator);
+        self.readback_voxel_buffer.destroy(device, allocator);
         self.multi_chunk_buffer.destroy(device, allocator);
-        todo!()
     }
 }
 
 pub fn try_readback_gpu_voxels(data: &mut PerFrameChunkGenerationData, async_mesher: &super::AsyncMesher) {
     if let Some(nodes) = data.pending_chunk_node_requests.take() {
         // fetch data from buffer which was copied into last time
-        // by now, the compute and copy should have finished
-        // let buffer = &data.readback_voxel_buffer;
-        // let bytes = buffer.allocation.mapped_slice().unwrap();
-        // let multi_chunk_densities = bytemuck::cast_slice::<u8, f32>(bytes);
-        // assert_eq!(multi_chunk_densities.len(), super::MULTI_CHUNK_TEXTURE_VOLUME); 
+        // by now, the compute and copy have finished
+
+        let bytes = data.readback_voxel_buffer.allocation.mapped_slice().unwrap();
+        let multi_chunk_densities = bytemuck::cast_slice::<u8, f32>(bytes);
+        assert_eq!(multi_chunk_densities.len(), super::MULTI_CHUNK_TEXTURE_VOLUME); 
+        
+        // TODO: technically there is a way to avoid this memory copy by getting the worker thread to read directly off of `buffer.allocation.mapped_slice`
+        // can use timeline semaphores to tell the thread to wait up until the GPU async submission was submitted and finished so that it can read the buffer directly off in the worker thread(s)
+        let mut cpu = data.cpu_readback_data.lock().unwrap();
+        cpu.copy_from_slice(multi_chunk_densities);
 
         let sender = data.readback_request_tx.clone();
         let sender2 = async_mesher.meshing_request_tx.clone();
@@ -83,14 +87,12 @@ pub fn try_readback_gpu_voxels(data: &mut PerFrameChunkGenerationData, async_mes
         sender.send(ReadbackRequest {
             nodes, meshing_request_tx: sender2,
 
-            // TODO: technically there is a way to avoid this memory copy by getting the worker thread to read directly off of `buffer.allocation.mapped_slice`
-            // we need to implement a barrier between the job readback thread and the per frame data context acquire code that WAITS on the barrier right before we wait for the fence. CPU <-> GPU synchronization... ough... my head...
             // multi_chunk_densities: multi_chunk_densities.to_vec()
         }).unwrap();
     }
 }
 
-fn handle_readback_multi_chunk_data(request: ReadbackRequest, buffer: &buffer::Buffer) {
+fn handle_readback_multi_chunk_data(request: ReadbackRequest, cpu: &Mutex<Vec<f32>>) {
     let ReadbackRequest {
         nodes,
         meshing_request_tx,
@@ -98,9 +100,9 @@ fn handle_readback_multi_chunk_data(request: ReadbackRequest, buffer: &buffer::B
     } = request;
 
 
-    let bytes = buffer.allocation.mapped_slice().unwrap();
-    let multi_chunk_densities = bytemuck::cast_slice::<u8, f32>(bytes);
-    assert_eq!(multi_chunk_densities.len(), super::MULTI_CHUNK_TEXTURE_VOLUME); 
+    let tmp = cpu.lock().unwrap();
+    let multi_chunk_densities = &*tmp;
+
    
     let meshing_request_tx = meshing_request_tx.clone();
 

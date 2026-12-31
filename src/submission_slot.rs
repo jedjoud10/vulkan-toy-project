@@ -18,18 +18,18 @@ pub struct SubmissionContainer {
 }
 impl SubmissionContainer {
     pub unsafe fn wait_and_destroy(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut gpu_allocator::vulkan::Allocator) {
-        
         log::info!("waiting for all submission slot fences...");
-        /*
-        let fences = self.slots.iter().map(|x| x.as_ref().unwrap().end_fence).collect::<Vec<_>>();
+
+        let slots = self.slots.into_inner().unwrap();
+        
+        let fences = slots.iter().map(|x| x.as_ref().unwrap().end_fence).collect::<Vec<_>>();
         device
             .wait_for_fences(&fences, true, u64::MAX)
             .unwrap();
 
-        for frame in self.slots.into_iter() {
+        for frame in slots.into_iter() {
             frame.unwrap().destroy_everything(&device, cmd_pool, allocator);
         }
-        */
     }
 
     // TODO: wuh? why do we need to destroy previous semaphores and re-create them? wuh?
@@ -158,12 +158,23 @@ impl SubmissionContainer {
         self.give_back(slot);
     }
     
-    pub(crate) fn add_other_data_by<T: 'static + Any + Send + Sync>(&self, callback: impl Fn(usize) -> T) {
+    pub(crate) fn add_other_data_with<T: 'static + Any + Send + Sync>(&self, callback: impl Fn(usize) -> T) {
         let mut locked = self.slots.lock().unwrap();
 
         for (index, inner) in locked.iter_mut().enumerate() {
             let inner2 = inner.as_mut().unwrap();
             inner2.other_data.insert(TypeId::of::<T>(), Box::new(callback(index)));
+        }
+    }
+    
+    pub(crate) fn remove_other_data_with<T: 'static + Any + Send + Sync>(&self, mut callback: impl FnMut(T)) {
+        let mut locked = self.slots.lock().unwrap();
+
+        for (index, inner) in locked.iter_mut().enumerate() {
+            let inner2 = inner.as_mut().unwrap();
+            let tmp = inner2.other_data.remove(&TypeId::of::<T>()).unwrap();
+            let value = tmp.downcast::<T>().unwrap();
+            callback(*value);
         }
     }
 }
