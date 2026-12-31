@@ -10,7 +10,7 @@ use crate::{buffer, context::GraphicsContext};
 // indexed using utils::offset_to_index(offset, 4)
 pub struct PerFrameChunkGenerationData {
     pub readback_voxel_image: crate::texture_3d::Texture3D,
-    pub readback_voxel_buffer: buffer::Buffer,
+    pub readback_voxel_buffer: Arc<buffer::Buffer>,
     pub multi_chunk_buffer: buffer::Buffer,
     pub pending_chunk_node_requests: Option<Vec<crate::octree::Node>>,
     pub readback_request_tx: crossbeam::channel::Sender<ReadbackRequest>,
@@ -18,7 +18,7 @@ pub struct PerFrameChunkGenerationData {
 
 pub struct ReadbackRequest {
     pub nodes: Vec<super::Node>,
-    pub multi_chunk_densities: Vec<f32>,
+    // pub multi_chunk_densities: Vec<f32>,
     pub meshing_request_tx: crossbeam::channel::Sender<super::MeshingRequest>,
 }
 
@@ -37,12 +37,15 @@ impl PerFrameChunkGenerationData {
 
         let (readback_request_tx, readback_request_rx) = crossbeam::channel::unbounded::<ReadbackRequest>();
 
+        let readback_voxel_buffer = Arc::new(readback_voxel_buffer);
+        let clone = readback_voxel_buffer.clone();
+
         // TODO: ideally this wouldn't be stored here but rather in a "readback" struct or area in the PerFrameData
         // we don't want to spool up threads for separate types of readback, they're all linked to the frame in flight anyways
         std::thread::spawn(move || {
             loop {               
                 if let Ok(readback_request) = readback_request_rx.recv() {
-                    handle_readback_multi_chunk_data(readback_request)
+                    handle_readback_multi_chunk_data(readback_request, &clone)
                 }
             }
         });
@@ -59,8 +62,9 @@ impl PerFrameChunkGenerationData {
 
     pub unsafe fn destroy(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut Allocator) {
         self.readback_voxel_image.destroy(device, allocator);
-        self.readback_voxel_buffer.destroy(device, allocator);
+        // self.readback_voxel_buffer.destroy(device, allocator);
         self.multi_chunk_buffer.destroy(device, allocator);
+        todo!()
     }
 }
 
@@ -68,28 +72,35 @@ pub fn try_readback_gpu_voxels(data: &mut PerFrameChunkGenerationData, async_mes
     if let Some(nodes) = data.pending_chunk_node_requests.take() {
         // fetch data from buffer which was copied into last time
         // by now, the compute and copy should have finished
-        let buffer = &data.readback_voxel_buffer;
-        let bytes = buffer.allocation.mapped_slice().unwrap();
-        let multi_chunk_densities = bytemuck::cast_slice::<u8, f32>(bytes);
-        assert_eq!(multi_chunk_densities.len(), super::MULTI_CHUNK_TEXTURE_VOLUME); 
+        // let buffer = &data.readback_voxel_buffer;
+        // let bytes = buffer.allocation.mapped_slice().unwrap();
+        // let multi_chunk_densities = bytemuck::cast_slice::<u8, f32>(bytes);
+        // assert_eq!(multi_chunk_densities.len(), super::MULTI_CHUNK_TEXTURE_VOLUME); 
 
-        // also pass in the barrier that states that the worker readback MUST finish before we render a new frame, otherwise we fail to read old data and only read new data
-        data.readback_request_tx.send(ReadbackRequest {
-            nodes, meshing_request_tx: async_mesher.meshing_request_tx.clone(),
+        let sender = data.readback_request_tx.clone();
+        let sender2 = async_mesher.meshing_request_tx.clone();
+
+        sender.send(ReadbackRequest {
+            nodes, meshing_request_tx: sender2,
 
             // TODO: technically there is a way to avoid this memory copy by getting the worker thread to read directly off of `buffer.allocation.mapped_slice`
             // we need to implement a barrier between the job readback thread and the per frame data context acquire code that WAITS on the barrier right before we wait for the fence. CPU <-> GPU synchronization... ough... my head...
-            multi_chunk_densities: multi_chunk_densities.to_vec()
+            // multi_chunk_densities: multi_chunk_densities.to_vec()
         }).unwrap();
     }
 }
 
-fn handle_readback_multi_chunk_data(request: ReadbackRequest) {
+fn handle_readback_multi_chunk_data(request: ReadbackRequest, buffer: &buffer::Buffer) {
     let ReadbackRequest {
         nodes,
         meshing_request_tx,
-        multi_chunk_densities
+        // multi_chunk_densities
     } = request;
+
+
+    let bytes = buffer.allocation.mapped_slice().unwrap();
+    let multi_chunk_densities = bytemuck::cast_slice::<u8, f32>(bytes);
+    assert_eq!(multi_chunk_densities.len(), super::MULTI_CHUNK_TEXTURE_VOLUME); 
    
     let meshing_request_tx = meshing_request_tx.clone();
 

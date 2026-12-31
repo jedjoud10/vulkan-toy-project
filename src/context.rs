@@ -319,7 +319,7 @@ impl InnerGraphicsContext {
             queue,
             queue_family_index,
         );
-        log::info!("created {} frames in flight structures", graphics_submission_slots.slots.len());
+        log::info!("created {} frames in flight structures", graphics_submission_slots.len());
 
         let dedicated_compute_submission_slots = dedicated_compute_queue_context.as_ref().map(|r| {
             crate::submission_slot::create_submission_container(
@@ -329,7 +329,7 @@ impl InnerGraphicsContext {
                 descriptor_pool,
                 main_descriptor_set_layout,
                 &allocator,
-                3,
+                6,
                 false,
                 r.queue,
                 r.queue_family_index

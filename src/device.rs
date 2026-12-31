@@ -298,6 +298,8 @@ pub unsafe fn create_device_and_queues(
     let opt_transfer_queue_family_index = others::find_transfer_queue_family_index(physical_device, &queue_family_properties);
 
     let default_queue_priorities = vec![1.0f32];
+    let lowest_queue_priorities = vec![0.1f32];
+    
     let mut device_queue_create_infos = vec![
         vk::DeviceQueueCreateInfo::default()
             .queue_priorities(&default_queue_priorities)
@@ -307,7 +309,7 @@ pub unsafe fn create_device_and_queues(
     if let Some(compute_queue_family_index) = opt_compute_queue_family_index {
         device_queue_create_infos.push(
             vk::DeviceQueueCreateInfo::default()
-                .queue_priorities(&default_queue_priorities)
+                .queue_priorities(&lowest_queue_priorities)
                 .queue_family_index(compute_queue_family_index)
         );
     }

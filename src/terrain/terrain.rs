@@ -102,15 +102,60 @@ impl Terrain {
         }
     }
 
-    pub unsafe fn frame(&mut self, ctx: &GraphicsContext, physics_world: &mut rapier3d::prelude::PhysicsWorld, timeline_semaphore: &mut timeline_semaphore::TimelineSemaphore, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &crate::pipeline::ComputePipelines) {
-        self.persistent_renderer.pre_instance_creation_barriers(ctx, cmd);
+    pub unsafe fn do_async_compute_stuff(&mut self, ctx: &GraphicsContext) {
+        let start = std::time::Instant::now();
+        // let start = std::time::Instant::now();
+        let compute_pipelines = &ctx.compute_pipelines;
+        let container = ctx.dedicated_compute_submission_slots.as_ref().unwrap();
+    
+        let active = container.try_acquire_start_record(&ctx.device, 0);
 
-        for chunk in self.destruction.drain(..) {
-            chunk.pending_destruction.map(|instance| self.persistent_renderer.free_instance(instance));
-            chunk.collider_handle.map(|handle| physics_world.remove_collider(handle));
-        }
+        let mut active = match active {
+            Ok(x) => x,
+            Err(err) => {
+                log::warn!("{:?}", err);
+                return;
+            },
+        };
 
-        super::per_frame_data::try_readback_gpu_voxels(data, &self.async_mesher);
+        let main_descriptor_set = active.slot.main_descriptor_set;
+        let scratchy = &mut active.slot.scratch_buffer;
+        let cmd = active.cmd;
+        
+        /*
+        let hash_map = other_data;
+
+        let mut disjoint = hash_map.get_disjoint_mut([
+            &TypeId::of::<crate::terrain::PerFrameChunkGenerationData>(),
+        ]);
+
+        */
+        let tid = std::any::TypeId::of::<crate::terrain::PerFrameChunkGenerationData>();
+        let mut tmp = active.slot.other_data.get_mut(&tid);
+        let chunk_generation = tmp.as_mut().unwrap().downcast_mut::<crate::terrain::PerFrameChunkGenerationData>().unwrap();        
+        let mut storage_images_allocator = crate::submission_slot::BindlessImageAllocator::new();
+        storage_images_allocator.insert(chunk_generation.readback_voxel_image.image_view, 5);
+        
+        let device = &ctx.device;
+
+        // device.cmd_push_descriptor_set(command_buffer, pipeline_bind_point, layout, set, descriptor_writes);
+        
+        device.update_descriptor_sets(&[
+            storage_images_allocator.to_descriptor_bindings(main_descriptor_set, vk::DescriptorType::STORAGE_IMAGE, 0)
+        ], &[]);
+
+        
+        // bind the descriptor set for subsequent pipelines
+        device.cmd_bind_descriptor_sets(
+            cmd,
+            vk::PipelineBindPoint::COMPUTE,
+            ctx.main_pipeline_layout,
+            0,
+            &[main_descriptor_set],
+            &[],
+        );
+
+        super::per_frame_data::try_readback_gpu_voxels(chunk_generation, &self.async_mesher);
 
         let popped = if FORCE_ONE_CHUNK_PER_MULTI_CHUNK {
             if let Some(p) = self.generate_data_chunks_queue.pop_front() { vec![p] } else { Vec::new() }
@@ -118,8 +163,24 @@ impl Terrain {
             (0..NUM_MULTI_CHUNKS).into_iter().filter_map(|_| self.generate_data_chunks_queue.pop_front()).collect::<Vec<_>>()
         };
 
+        let compute_queue_family_index = container.queue_family_index;
         if !popped.is_empty() {
-            dispatch_multi_chunk_compute(ctx, scratchy, cmd, data, compute_pipelines, popped);
+            dispatch_multi_chunk_compute(ctx, compute_queue_family_index, scratchy, cmd, chunk_generation, compute_pipelines, popped);
+        }
+        
+        container.end_record_submit(active, &ctx.device);
+        let end = std::time::Instant::now();
+
+        // log::warn!("{}us", (end-start).as_micros());
+    }
+
+    pub unsafe fn frame(&mut self, ctx: &GraphicsContext, physics_world: &mut rapier3d::prelude::PhysicsWorld, timeline_semaphore: &mut timeline_semaphore::TimelineSemaphore, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer) {
+        let start = std::time::Instant::now();
+        self.persistent_renderer.pre_instance_creation_barriers(ctx, cmd);
+
+        for chunk in self.destruction.drain(..) {
+            chunk.pending_destruction.map(|instance| self.persistent_renderer.free_instance(instance));
+            chunk.collider_handle.map(|handle| physics_world.remove_collider(handle));
         }
 
 
@@ -162,6 +223,10 @@ impl Terrain {
         
         self.persistent_renderer.update_instance_buffer(ctx, cmd, scratchy);
         self.persistent_renderer.pre_render_barriers(ctx, cmd);
+
+        let end = std::time::Instant::now();
+
+        // log::warn!("{}us", (end-start).as_micros());
     }
     
     pub unsafe fn destroy(self, acceleration_structure_device: &lye::khr::acceleration_structure::Device, device: &lye::Device, allocator: &mut Allocator) {
@@ -236,7 +301,7 @@ impl Terrain {
     }
 }
 
-unsafe fn dispatch_multi_chunk_compute(ctx: &GraphicsContext, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &HashMap<&'static str, crate::pipeline::GenericComputePipeline>, popped: Vec<Node>) {
+unsafe fn dispatch_multi_chunk_compute(ctx: &GraphicsContext, compute_queue_family_index: u32, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer, data: &mut PerFrameChunkGenerationData, compute_pipelines: &HashMap<&'static str, crate::pipeline::GenericComputePipeline>, popped: Vec<Node>) {
     let full_subresource_range = vk::ImageSubresourceRange::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .level_count(1)
@@ -248,8 +313,8 @@ unsafe fn dispatch_multi_chunk_compute(ctx: &GraphicsContext, scratchy: &mut buf
         .dst_access_mask(vk::AccessFlags2::SHADER_WRITE)
         .src_stage_mask(vk::PipelineStageFlags2::NONE)
         .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
-        .src_queue_family_index(ctx.queue_family_index)
-        .dst_queue_family_index(ctx.queue_family_index)
+        .src_queue_family_index(compute_queue_family_index)
+        .dst_queue_family_index(compute_queue_family_index)
         .image(data.readback_voxel_image.image)
         .subresource_range(full_subresource_range);
     let image_memory_barriers = [voxel_readback_image_barrier];
@@ -260,8 +325,8 @@ unsafe fn dispatch_multi_chunk_compute(ctx: &GraphicsContext, scratchy: &mut buf
         .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE | vk::AccessFlags2::HOST_READ)
         .src_stage_mask(vk::PipelineStageFlags2::HOST | vk::PipelineStageFlags2::TRANSFER)
         .dst_stage_mask(vk::PipelineStageFlags2::HOST | vk::PipelineStageFlags2::TRANSFER)
-        .src_queue_family_index(ctx.queue_family_index)
-        .dst_queue_family_index(ctx.queue_family_index)
+        .src_queue_family_index(compute_queue_family_index)
+        .dst_queue_family_index(compute_queue_family_index)
         .size(vk::WHOLE_SIZE);
     let buffer_memory_barriers = [
         readback_buffer_barrier
@@ -287,8 +352,8 @@ unsafe fn dispatch_multi_chunk_compute(ctx: &GraphicsContext, scratchy: &mut buf
         .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
         .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
         .dst_access_mask(vk::AccessFlags2::SHADER_READ)
-        .src_queue_family_index(ctx.queue_family_index)
-        .dst_queue_family_index(ctx.queue_family_index);
+        .src_queue_family_index(compute_queue_family_index)
+        .dst_queue_family_index(compute_queue_family_index);
     let buffer_memory_barriers = [multi_chunk_buffer_barrier];
     ctx.device.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().buffer_memory_barriers(&buffer_memory_barriers));
             
@@ -333,8 +398,8 @@ unsafe fn dispatch_multi_chunk_compute(ctx: &GraphicsContext, scratchy: &mut buf
         .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
         .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
         .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-        .src_queue_family_index(ctx.queue_family_index)
-        .dst_queue_family_index(ctx.queue_family_index)
+        .src_queue_family_index(compute_queue_family_index)
+        .dst_queue_family_index(compute_queue_family_index)
         .image(data.readback_voxel_image.image)
         .subresource_range(subresource_range);
     let image_memory_barriers = [image_barrier];
@@ -364,8 +429,8 @@ unsafe fn dispatch_multi_chunk_compute(ctx: &GraphicsContext, scratchy: &mut buf
         .dst_access_mask(vk::AccessFlags2::HOST_READ)
         .src_stage_mask(vk::PipelineStageFlags2::TRANSFER | vk::PipelineStageFlags2::HOST)
         .dst_stage_mask(vk::PipelineStageFlags2::HOST)
-        .src_queue_family_index(ctx.queue_family_index)
-        .dst_queue_family_index(ctx.queue_family_index)
+        .src_queue_family_index(compute_queue_family_index)
+        .dst_queue_family_index(compute_queue_family_index)
         .size(vk::WHOLE_SIZE);
 
     let buffer_barriers = [readback_buffer_barrier];

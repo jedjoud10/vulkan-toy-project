@@ -1,19 +1,26 @@
-use std::{any::{Any, TypeId}, collections::HashMap};
+use std::{any::{Any, TypeId}, collections::HashMap, sync::Mutex};
 
 use lye::vk;
 use gpu_allocator::vulkan::Allocator;
 use crate::{buffer, others::self, query_pools, timeline_semaphore::TimelineSemaphore};
 
+pub struct ActivelyRecordingCommandBuffer {
+    pub cmd: vk::CommandBuffer,
+    pub slot: SubmissionSlot,
+}
+
 pub struct SubmissionContainer {
-    pub slots: Vec<Option<SubmissionSlot>>,
-    pub next_slot_to_take: usize,
+    pub slots: Mutex<Vec<Option<SubmissionSlot>>>,
+    pub next_slot_to_take: Mutex<usize>,
     pub queue_family_index: u32,
     pub queue: vk::Queue,
+    pub command_pool: vk::CommandPool,
 }
 impl SubmissionContainer {
     pub unsafe fn wait_and_destroy(self, device: &lye::Device, cmd_pool: vk::CommandPool, allocator: &mut gpu_allocator::vulkan::Allocator) {
         
         log::info!("waiting for all submission slot fences...");
+        /*
         let fences = self.slots.iter().map(|x| x.as_ref().unwrap().end_fence).collect::<Vec<_>>();
         device
             .wait_for_fences(&fences, true, u64::MAX)
@@ -22,11 +29,12 @@ impl SubmissionContainer {
         for frame in self.slots.into_iter() {
             frame.unwrap().destroy_everything(&device, cmd_pool, allocator);
         }
+        */
     }
 
     // TODO: wuh? why do we need to destroy previous semaphores and re-create them? wuh?
     pub unsafe fn destroy_old_present_complete_semaphore_replace(&mut self, device: &lye::Device) {
-        for frame in self.slots.iter_mut() {
+        for frame in self.slots.lock().unwrap().iter_mut() {
             let frame = frame.as_mut().unwrap();
             
             if let Some(present_complete_semaphore) = frame.present_complete_semaphore {
@@ -36,32 +44,43 @@ impl SubmissionContainer {
         }
     }
 
-    pub fn take(&mut self) -> SubmissionSlot {
-        self.slots[self.next_slot_to_take].take().unwrap()
+    pub fn take(&self) -> SubmissionSlot {
+        let mut locked = self.slots.lock().unwrap();
+        let next_slot_to_take = *self.next_slot_to_take.lock().unwrap();
+        
+        (*locked)[next_slot_to_take].take().unwrap()
     }
 
-    pub fn give_back(&mut self, slot: SubmissionSlot) {
-        self.slots[self.next_slot_to_take] = Some(slot);
-        self.next_slot_to_take += 1;
-        self.next_slot_to_take = self.next_slot_to_take % self.slots.len();
+    pub fn give_back(&self, slot: SubmissionSlot) {
+        let mut locked = self.slots.lock().unwrap();
+        let mut next_slot_to_take = self.next_slot_to_take.lock().unwrap();
+
+        (*locked)[*next_slot_to_take] = Some(slot);
+        *next_slot_to_take = (*next_slot_to_take + 1) % locked.len();
     }
     
     pub(crate) fn len(&self) -> usize {
-        self.slots.len()
+        self.slots.lock().unwrap().len()
     }
     
+    /*
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = &mut SubmissionSlot> {
-        self.slots.iter_mut().map(|x| x.as_mut().unwrap())
+        self.slots.lock().unwrap().iter_mut().map(|x| x.as_mut().unwrap())
+    }
+    */
+
+    pub unsafe fn acquire_start_record(
+        &self,
+        device: &lye::Device
+    ) -> ActivelyRecordingCommandBuffer {
+        self.try_acquire_start_record(device, u64::MAX).unwrap()
     }
 
-
-
-    // TODO: how should we represent this? We can add a type to the context which specifies whether or not it is a windowed or headless context
-    // this could allow us to just have `acquire` and `present` methods that use either a FrameInFlightInFlight type or Swapchhain type
-    pub unsafe fn acquire_start_record(
-        &mut self,
-        device: &lye::Device
-    ) -> SubmissionSlot {
+    pub unsafe fn try_acquire_start_record(
+        &self,
+        device: &lye::Device,
+        timeout: u64
+    ) -> lye::VkResult<ActivelyRecordingCommandBuffer> {
         let mut slot = self.take();
         let end_fence = slot.end_fence;
 
@@ -71,15 +90,26 @@ impl SubmissionContainer {
         let wait_info = vk::SemaphoreWaitInfo::default()
             .semaphores(&semaphores)
             .values(&values);
-        device.wait_semaphores(&wait_info, u64::MAX).unwrap();
+        device.wait_semaphores(&wait_info, timeout)?;
 
-        if let Err(err) = device.wait_for_fences(&[end_fence], true, u64::MAX) {
-            panic!("wait on fence err: {:?}", err);
-        }
+        device.wait_for_fences(&[end_fence], true, timeout)?;
         
         device.reset_fences(&[end_fence]).unwrap();
 
-        let cmd = slot.cmd;
+        if !slot.last_allocated_cmds.is_empty() {
+            device.free_command_buffers(self.command_pool, &slot.last_allocated_cmds);
+            slot.last_allocated_cmds.clear();
+        }
+
+
+        
+        let cmd_buffer_create_info = vk::CommandBufferAllocateInfo::default()
+            .command_buffer_count(1)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_pool(self.command_pool);
+        let cmd = device
+            .allocate_command_buffers(&cmd_buffer_create_info)
+            .unwrap()[0];
         let cmd_buffer_begin_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         device.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).unwrap();
@@ -87,11 +117,14 @@ impl SubmissionContainer {
         
         slot.scratch_buffer.begin_of_cmd_recording(self.queue_family_index, &device, cmd);
 
-        slot
+        Ok(ActivelyRecordingCommandBuffer {
+            cmd,
+            slot,
+        })
     }
     
-    pub unsafe fn end_record_submit(&mut self, mut slot: SubmissionSlot, device: &lye::Device) {
-        device.end_command_buffer(slot.cmd).unwrap();
+    pub unsafe fn end_record_submit(&self, ActivelyRecordingCommandBuffer { cmd, mut slot }: ActivelyRecordingCommandBuffer, device: &lye::Device) {
+        device.end_command_buffer(cmd).unwrap();
 
         let timeline_semaphore = &mut slot.timeline_semaphore; 
 
@@ -99,7 +132,6 @@ impl SubmissionContainer {
 
         let timeline_semaphores = [**timeline_semaphore];
 
-        let cmd = slot.cmd;
         let wait_masks = [vk::PipelineStageFlags::ALL_COMMANDS];
 
 
@@ -121,23 +153,20 @@ impl SubmissionContainer {
             .queue_submit2(self.queue, &[submit_info], slot.end_fence)
             .unwrap();
 
+        slot.last_allocated_cmds.push(cmd);
+
         self.give_back(slot);
     }
+    
+    pub(crate) fn add_other_data_by<T: 'static + Any + Send + Sync>(&self, callback: impl Fn(usize) -> T) {
+        let mut locked = self.slots.lock().unwrap();
+
+        for (index, inner) in locked.iter_mut().enumerate() {
+            let inner2 = inner.as_mut().unwrap();
+            inner2.other_data.insert(TypeId::of::<T>(), Box::new(callback(index)));
+        }
+    }
 }
-
-impl std::ops::Index<usize> for SubmissionContainer {
-    type Output = SubmissionSlot;
-
-    fn index(&self, index: usize) -> &Self::Output {
-        self.slots[index].as_ref().unwrap()
-    }
-} 
-
-impl std::ops::IndexMut<usize> for SubmissionContainer {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        self.slots[index].as_mut().unwrap()
-    }
-} 
 
 pub unsafe fn create_submission_container(
     device: &lye::Device,
@@ -165,10 +194,11 @@ pub unsafe fn create_submission_container(
     }).collect::<Vec<Option<SubmissionSlot>>>();
 
     SubmissionContainer {
-        next_slot_to_take: 0,
-        slots,
+        next_slot_to_take: Mutex::new(0),
+        slots: Mutex::new(slots),
         queue_family_index,
         queue,
+        command_pool,
     }
 }
 
@@ -178,6 +208,7 @@ pub struct SubmissionSlot {
     pub main_descriptor_set: vk::DescriptorSet,
     pub end_fence: vk::Fence,
     pub cmd: vk::CommandBuffer,    
+    pub last_allocated_cmds: Vec<vk::CommandBuffer>, 
     pub query_pools: query_pools::GpuQueryPools,
     pub scratch_buffer: buffer::ScratchBuffer,
     pub present_complete_semaphore: Option<vk::Semaphore>,
@@ -232,12 +263,13 @@ impl SubmissionSlot {
             timeline_semaphore,
             present_complete_semaphore,
             end_fence,
-            cmd,
+            last_allocated_cmds: vec![],
             main_descriptor_set,
             query_pools,
             scratch_buffer: buffer::ScratchBuffer::new(device, allocator, debug_marker),
             other_data: HashMap::new(),
             slot_index,
+            cmd,
         }
     }
 
@@ -249,10 +281,14 @@ impl SubmissionSlot {
         self.timeline_semaphore.destroy(device);
 
         device.destroy_fence(self.end_fence, None);
-        log::info!("destroyed semaphore and fences frame data");            
-
+        log::info!("destroyed semaphore and fences frame data");     
+        
         device.free_command_buffers(cmd_pool, &[self.cmd]);
         log::info!("destroyed cmd buffer frame data");          
+
+        if !self.last_allocated_cmds.is_empty() {
+            device.free_command_buffers(cmd_pool, &self.last_allocated_cmds);
+        }
 
         self.query_pools.destroy(device);
         log::info!("destroyed query pools frame data");
@@ -272,7 +308,7 @@ pub struct PerFrameAllocator<T: WriteToWriteDescriptorSet> {
     pub data: Vec<T>,
 }
 
-pub trait WriteToWriteDescriptorSet: Sized {
+pub trait WriteToWriteDescriptorSet: Sized + Default {
     type InputType;
     
     fn create<'a>(slice: &'a [Self], desc_set: vk::DescriptorSet, _type: vk::DescriptorType, dst_binding: u32) -> vk::WriteDescriptorSet<'a>;   
@@ -330,6 +366,13 @@ impl<T: WriteToWriteDescriptorSet> PerFrameAllocator<T> {
         let idx = self.data.len();
         self.data.push(T::from_inner(data));
         idx as u32
+    }
+
+    pub(crate) fn insert(&mut self, data: T::InputType, id: u32) {
+        // kill everyone involved
+        self.data.extend((0..(id+1)).map(|_| T::default()));
+
+        self.data[id as usize] = T::from_inner(data);
     }
     
     pub(crate) fn current(&self) -> u32 {

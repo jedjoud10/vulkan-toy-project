@@ -163,12 +163,15 @@ impl InternalApp {
 
         let mut ctx = crate::context::GraphicsContext::new(surface_settings, context_settings);
 
+        /*
         for i in 0..ctx.graphics_submission_slots.len() {
-            let chunk_generation: crate::terrain::PerFrameChunkGenerationData = crate::terrain::PerFrameChunkGenerationData::create(&ctx);
-
-            let per_frame_data: &mut SubmissionSlot = &mut ctx.graphics_submission_slots[i];
-            per_frame_data.other_data.insert(TypeId::of::<crate::terrain::PerFrameChunkGenerationData>(), Box::new(chunk_generation));
+            
+        // let per_frame_data: &mut SubmissionSlot = &mut ctx.graphics_submission_slots[i];
+        // per_frame_data.other_data.insert(TypeId::of::<crate::terrain::PerFrameChunkGenerationData>(), Box::new(chunk_generation));
         }
+        */
+        let dedicated_compute_container = ctx.dedicated_compute_submission_slots.as_ref().unwrap();
+        dedicated_compute_container.add_other_data_by(|_| crate::terrain::PerFrameChunkGenerationData::create(&ctx));
 
         let skybox = skybox::create_skybox(&ctx);
         log::info!("created skybox");
@@ -425,22 +428,23 @@ impl InternalApp {
         let main_descriptor_set = *main_descriptor_set;
         let cmd = *cmd;
 
+        /*
         let hash_map = other_data;
 
         let mut disjoint = hash_map.get_disjoint_mut([
             &TypeId::of::<crate::terrain::PerFrameChunkGenerationData>(),
-            &TypeId::of::<crate::buffer::Buffer>()
         ]);
 
         let chunk_generation = disjoint[0].take().unwrap().downcast_mut::<crate::terrain::PerFrameChunkGenerationData>().unwrap();        
-
+        */
         let mut storage_images_allocator = submission_slot::BindlessImageAllocator::new();
         storage_images_allocator.push(swapchain_image_view);
         storage_images_allocator.push(self.render_targets.rendered_image.view);
         storage_images_allocator.push(self.skybox.skybox_array_image_view);
         storage_images_allocator.push(self.skybox.ambient_skybox_array_image_view);
         storage_images_allocator.push(self.skybox.clouds_image_view);
-        storage_images_allocator.push(chunk_generation.readback_voxel_image.image_view);
+        storage_images_allocator.push(vk::ImageView::null());
+        // storage_images_allocator.push(chunk_generation.readback_voxel_image.image_view);
         storage_images_allocator.push(self.render_targets.clouds_image.view);
         storage_images_allocator.push(self.skybox.baked_clouds_image.view);
         storage_images_allocator.push(self.skybox.shadow_cloud_map_image.view);
@@ -807,7 +811,8 @@ impl InternalApp {
         device.cmd_pipeline_barrier2(cmd, &dep);
 
         self.terrain.stuff(self.player.get_terrain_generator_target_position());
-        self.terrain.frame(&ctx, &mut self.physics_world, timeline_semaphore, scratch_buffer, cmd, chunk_generation, &self.context.compute_pipelines);
+        self.terrain.do_async_compute_stuff(&ctx);
+        self.terrain.frame(&ctx, &mut self.physics_world, timeline_semaphore, scratch_buffer, cmd);
 
         let mut task_graph = crate::task_graph::TaskGraph::default();
 
@@ -1300,7 +1305,6 @@ impl InternalApp {
 
         task_graph.add(crate::task_graph::PresentTaskBuilder::present(virtual_swapchain));
         
-        drop(chunk_generation);
         drop(scratch_buffer);
         
         
@@ -1380,11 +1384,14 @@ impl InternalApp {
         self.tlas.destroy(&self.context.acceleration_structure_device, &self.context.device, &mut allocator);
         log::info!("destroyed TLAS");
 
+        todo!();
+        /*
         for frame_in_flight in self.context.graphics_submission_slots.iter_mut() {
             let chunk_generation = frame_in_flight.other_data.remove(&TypeId::of::<crate::terrain::PerFrameChunkGenerationData>()).unwrap();
             let chunk_generation = chunk_generation.downcast::<crate::terrain::PerFrameChunkGenerationData>().unwrap();
             chunk_generation.destroy(&self.context.device, self.context.pool, &mut allocator);
         }
+        */
 
         drop(allocator);
         
