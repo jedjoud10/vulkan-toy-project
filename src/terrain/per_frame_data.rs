@@ -41,7 +41,7 @@ impl PerFrameChunkGenerationData {
         let cpu_readback_data=  Arc::new(Mutex::new(vec![0f32; super::MULTI_CHUNK_TEXTURE_VOLUME]));
         let clone = cpu_readback_data.clone();
 
-        // TODO: ideally this wouldn't be stored here but rather in a "readback" struct or area in the PerFrameData
+        // TODO: ideally this wouldn't be stored here but rather in a "readback" struct or area in the SubmissionSlot
         std::thread::spawn(move || {
             loop {            
                 if let Ok(readback_request) = readback_request_rx.recv() {
@@ -76,34 +76,36 @@ pub fn try_readback_gpu_voxels(data: &mut PerFrameChunkGenerationData, async_mes
         let multi_chunk_densities = bytemuck::cast_slice::<u8, f32>(bytes);
         assert_eq!(multi_chunk_densities.len(), super::MULTI_CHUNK_TEXTURE_VOLUME); 
         
-        // TODO: technically there is a way to avoid this memory copy by getting the worker thread to read directly off of `buffer.allocation.mapped_slice`
+        // TODO(optimize): technically there is a way to avoid this memory copy by getting the worker thread to read directly off of `buffer.allocation.mapped_slice`
         // can use timeline semaphores to tell the thread to wait up until the GPU async submission was submitted and finished so that it can read the buffer directly off in the worker thread(s)
         let mut cpu = data.cpu_readback_data.lock().unwrap();
         cpu.copy_from_slice(multi_chunk_densities);
 
         let sender = data.readback_request_tx.clone();
-        let sender2 = async_mesher.meshing_request_tx.clone();
+        let meshing_request_tx = async_mesher.meshing_request_tx.clone();
 
-        sender.send(ReadbackRequest {
-            nodes, meshing_request_tx: sender2,
-
-            // multi_chunk_densities: multi_chunk_densities.to_vec()
+        // TODO(cleanup): the only reason we have a dedicated worker thread is because the `handle_readback_multi_chunk_data` takes a significant amount of time (30ms) when we read back a lot of chunks
+        data.readback_request_tx.send(ReadbackRequest {
+            nodes, meshing_request_tx,
         }).unwrap();
     }
 }
 
+// TODO(optimize): optimize this, it is very slow in the worst case (30ms for 64 chunks) and still too slow in the best case (0.5ms for 1 chunk)
+// the main reasons why it is slow is because we are:
+// 1. heap allocating the chunk's backing store instead of re-using pre-allocated stores (can be implemented using a free-list in the terrain manager)
+// 2. super bad cache access. the data allocated in the multi-chunk-volume has a stride of 132 elements in one axis. a better indexing method would be to store a flat 1D texture (64 * (34 * 34 * 34)) 
+// and encode the data within each chunk with a stride of 34 elements in one axis (making it layout compatible with the layout on the CPU).
+// this would allow us to do a simple memcpy on the CPU instead of having to do the indirection access for loop below 
 fn handle_readback_multi_chunk_data(request: ReadbackRequest, cpu: &Mutex<Vec<f32>>) {
     let ReadbackRequest {
         nodes,
         meshing_request_tx,
-        // multi_chunk_densities
     } = request;
 
 
     let tmp = cpu.lock().unwrap();
-    let multi_chunk_densities = &*tmp;
-
-   
+    let multi_chunk_densities = &*tmp;   
     let meshing_request_tx = meshing_request_tx.clone();
 
     let i = std::time::Instant::now();
@@ -112,10 +114,10 @@ fn handle_readback_multi_chunk_data(request: ReadbackRequest, cpu: &Mutex<Vec<f3
         let multi_chunk_chunk_offset = crate::utils::index_to_offset(i, 4);
         let multi_chunk_texture_page_start = multi_chunk_chunk_offset * super::CHUNK_SIZE_WITH_PADDING;
 
-        // TODO: instead of re-creating the density buffer every time, what if we have a mutable reference to the underlying chunk's buffer (if any) that we update instead?
+        // TODO(optimize): instead of re-creating the density buffer every time, what if we have a mutable reference to the underlying chunk's buffer (if any) that we update instead? (point 1)
         let mut densities = vec![0f32; super::CHUNK_VOLUME];
 
-        // the data in multi_chunk_densities is not chunk contiguous, we must remap and copy it ourselves
+        // the data in multi_chunk_densities is not chunk contiguous, we must remap and copy it ourselves (point 2)
         for j in 0..super::CHUNK_VOLUME {
             let voxel_position = crate::utils::index_to_offset(j, super::CHUNK_SIZE_WITH_PADDING);
             let multi_chunk_buffer_index = crate::utils::offset_to_index(multi_chunk_texture_page_start+voxel_position, super::MULTI_CHUNK_TEXTURE_SIZE);

@@ -102,43 +102,34 @@ impl Terrain {
         }
     }
 
+    // TODO(queues): implement fallback when the async compute queue is not available
+    // ideally we wouldn't have to handle that manually, we would first of all define the underlying behaviour in terms of task graph tasks
+    // and let the task graph solver automatically pick the right queue to record the commands into (i.e automatic fall back to the main queue when there isn't an async compute)
+    // this could also handle dedicated transfer queue submission behaviour as the task graph would simply pick that queue and put the submissions (with timeline semaphore waits/signals) automatically  
     pub unsafe fn do_async_compute_stuff(&mut self, ctx: &GraphicsContext) {
         let start = std::time::Instant::now();
-        // let start = std::time::Instant::now();
         let compute_pipelines = &ctx.compute_pipelines;
         let container = ctx.dedicated_compute_submission_slots.as_ref().unwrap();
-        let tid = std::any::TypeId::of::<crate::terrain::PerFrameChunkGenerationData>();
     
-        let active = container.try_acquire_start_record(&ctx.device, 0);
-
-        let mut active = match active {
-            Ok(x) => x,
-            Err(err) => {
-                log::warn!("{:?}", err);
-                return;
-            },
-        };
+        let mut active = container.acquire_start_record(&ctx.device);
 
         let main_descriptor_set = active.slot.main_descriptor_set;
         let scratchy = &mut active.slot.scratch_buffer;
         let cmd = active.cmd;
+        let device = &ctx.device;
         
         let tid = std::any::TypeId::of::<crate::terrain::PerFrameChunkGenerationData>();
         let mut tmp = active.slot.other_data.get_mut(&tid);
-        let chunk_generation = tmp.as_mut().unwrap().downcast_mut::<crate::terrain::PerFrameChunkGenerationData>().unwrap();        
+        let chunk_generation = tmp.as_mut().unwrap().downcast_mut::<crate::terrain::PerFrameChunkGenerationData>().unwrap();      
+
+        // TODO(bindless): use push descriptors or descriptor heaps to avoid doing this. this also requires us to modify the main renderer loop to insert a null image view at index 5, which wastes on descriptor element slot
+        // we might need to refactor the entire bindless system. instead of storing constant indices in the shader we temporarily store them in the scratch buffer and pass its newly written BDA address as a push constant 
+        // the https://www.sebastianaaltonen.com/blog/no-graphics-api/ way of doing things 
         let mut storage_images_allocator = crate::submission_slot::BindlessImageAllocator::new();
         storage_images_allocator.insert(chunk_generation.readback_voxel_image.image_view, 5);
-        
-        let device = &ctx.device;
-
-        // device.cmd_push_descriptor_set(command_buffer, pipeline_bind_point, layout, set, descriptor_writes);
-        
         device.update_descriptor_sets(&[
             storage_images_allocator.to_descriptor_bindings(main_descriptor_set, vk::DescriptorType::STORAGE_IMAGE, 0)
         ], &[]);
-
-        
-        // bind the descriptor set for subsequent pipelines
         device.cmd_bind_descriptor_sets(
             cmd,
             vk::PipelineBindPoint::COMPUTE,
@@ -163,8 +154,7 @@ impl Terrain {
         container.end_record_submit(active, &ctx.device);
 
         let end = std::time::Instant::now();
-
-        // log::warn!("{}us", (end-start).as_micros());
+        log::warn!("async compute stuff: {}us", (end-start).as_micros());
     }
 
     pub unsafe fn frame(&mut self, ctx: &GraphicsContext, physics_world: &mut rapier3d::prelude::PhysicsWorld, timeline_semaphore: &mut timeline_semaphore::TimelineSemaphore, scratchy: &mut buffer::ScratchBuffer, cmd: vk::CommandBuffer) {
