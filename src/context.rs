@@ -129,6 +129,7 @@ pub struct InnerGraphicsContext {
         lye::ext::debug_utils::Instance,
         vk::DebugUtilsMessengerEXT
     )>,
+    pub perf_query: Option<(lye::khr::performance_query::Instance, lye::khr::performance_query::Device)>,
 
     pub samplers: samplers::Samplers,
 
@@ -196,6 +197,7 @@ impl InnerGraphicsContext {
         let PhysicalDeviceAndScore {
             physical_device,
             intermediates,
+            optional_extensions,
             ..
         } = physical_device_candidates.pop().unwrap();
 
@@ -217,6 +219,14 @@ impl InnerGraphicsContext {
         let extended_dynamic_state3_device = lye::ext::extended_dynamic_state3::Device::load(&instance, &device);
         let acceleration_structure_device = lye::khr::acceleration_structure::Device::load(&instance, &device);
         let host_image_copy_device = lye::ext::host_image_copy::Device::load(&instance, &device);
+        let perf_query: Option<(lye::khr::performance_query::Instance, lye::khr::performance_query::Device)> = optional_extensions.khr_performance_query.then(|| {
+            let khr_perf_query_instance = lye::khr::performance_query::Instance::load(&entry, &instance);
+            let khr_perf_query_device = lye::khr::performance_query::Device::load(&instance, &device);
+
+            others::check_queue_family_perf_counters(&khr_perf_query_instance, physical_device, queue_family_index);
+
+            (khr_perf_query_instance, khr_perf_query_device)
+        });
 
         let debug_marker = debug_messenger.is_some().then(|| {
             let device = debug::create_debug_marker(&instance, &device);
@@ -351,6 +361,7 @@ impl InnerGraphicsContext {
             recompiler,
             timestamp_period,
             frames_in_flight,
+            perf_query,
         }
     }
 }

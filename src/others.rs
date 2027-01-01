@@ -117,6 +117,34 @@ pub unsafe fn find_appropriate_queue_family_index(
         .unwrap()
 }
 
+pub unsafe fn check_queue_family_perf_counters(
+    perf_query_instance: &lye::khr::performance_query::Instance,
+    physical_device: vk::PhysicalDevice,
+    queue_family_index: u32,
+) {
+    let len = perf_query_instance.enumerate_physical_device_queue_family_performance_query_counters_len(physical_device, queue_family_index).unwrap();
+
+    let default = vk::PerformanceCounterKHR::<'static>::default();
+    let mut out_counters = vec![default; len];
+    
+    let default = vk::PerformanceCounterDescriptionKHR::<'static>::default();
+    let mut out_counter_descriptions = vec![default; len];
+
+    perf_query_instance.enumerate_physical_device_queue_family_performance_query_counters(
+        physical_device,
+        queue_family_index,
+        &mut out_counters,
+        &mut out_counter_descriptions
+    ).unwrap();
+
+    for (counter, description) in (out_counters.iter()).zip(out_counter_descriptions.iter()) {
+        log::info!("unit: {:?} storage: {:?}", counter.unit, counter.storage);
+        log::info!("name: {:?}", &description.name_as_c_str());
+        log::info!("category: {:?}", &description.category_as_c_str());
+        log::info!("description: {:?}", &description.description_as_c_str());
+    }
+}
+
 pub unsafe fn create_surface(
     instance: &lye::Instance,
     entry: &lye::Entry,

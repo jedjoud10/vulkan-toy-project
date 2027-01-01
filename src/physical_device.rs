@@ -7,6 +7,7 @@ use crate::swapchain::SurfaceType;
 pub struct PhysicalDeviceAndScore {
     pub score: u32,
     pub intermediates: crate::device::Intermediates,
+    pub optional_extensions: crate::device::PhysicalDeviceSupportedOptionalExtensions,
     pub physical_device: vk::PhysicalDevice
 }
 
@@ -26,7 +27,7 @@ pub(super) unsafe fn get_physical_device_score(
             .unwrap()
     );
 
-    let intermediates = crate::device::get_physical_device_features_and_check(instance, physical_device)?;
+    let (intermediates, ext) = crate::device::get_physical_device_features_and_check(instance, physical_device, surface_data.is_some())?;
     
 
     let physical_device_limits_supported =
@@ -84,5 +85,5 @@ pub(super) unsafe fn get_physical_device_score(
 
     log::info!("physical device score: {:?}", score);
 
-    Some(PhysicalDeviceAndScore { score, intermediates, physical_device })
+    Some(PhysicalDeviceAndScore { score, intermediates, physical_device, optional_extensions: ext })
 }

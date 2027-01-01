@@ -233,7 +233,57 @@ impl Intermediates {
     }
 }
 
-pub unsafe fn get_physical_device_features_and_check(instance: &lye::Instance, physical_device: vk::PhysicalDevice) -> Option<Intermediates> {
+
+fn get_required_extensions(requires_swapchain: bool) -> Vec<&'static std::ffi::CStr> {
+    let mut device_extension_names = vec![        
+        // host / device
+        lye::ext::host_query_reset::NAME,
+        lye::ext::host_image_copy::NAME,
+        lye::khr::buffer_device_address::NAME,
+        lye::khr::timeline_semaphore::NAME,
+        lye::khr::deferred_host_operations::NAME,
+        lye::khr::performance_query::NAME,
+    
+        // extra shader / pipeline extensions
+        lye::khr::dynamic_rendering::NAME,
+        lye::ext::mesh_shader::NAME,
+        lye::khr::shader_float16_int8::NAME,
+        lye::khr::shader_atomic_int64::NAME,
+        lye::khr::shader_clock::NAME,
+        lye::ext::shader_image_atomic_int64::NAME,
+        lye::ext::shader_atomic_float::NAME,
+        lye::khr::shader_draw_parameters::NAME,
+        lye::ext::extended_dynamic_state3::NAME,
+        lye::khr::compute_shader_derivatives::NAME,
+    
+        // ray tracing extensions
+        lye::khr::ray_tracing_position_fetch::NAME,
+        lye::khr::acceleration_structure::NAME,
+        lye::khr::ray_query::NAME,
+    ];
+    
+    if requires_swapchain { 
+        device_extension_names.push(lye::khr::swapchain::NAME);
+    }
+
+    device_extension_names
+}
+
+#[derive(Default)]
+pub struct PhysicalDeviceSupportedOptionalExtensions {
+    pub khr_performance_query: bool 
+}
+
+
+
+pub unsafe fn is_extension_supported(extension_name: &std::ffi::CStr, multiple_extension_properties: &[ExtensionProperties]) -> bool {
+    multiple_extension_properties.iter().any(|x|{
+        let cstr = x.extension_name_as_c_str().unwrap();
+        cstr == extension_name
+    })
+}
+
+pub unsafe fn get_physical_device_features_and_check(instance: &lye::Instance, physical_device: vk::PhysicalDevice, requires_swapchain: bool,) -> Option<(Intermediates, PhysicalDeviceSupportedOptionalExtensions)> {
     let mut physical_device_features = vk::PhysicalDeviceFeatures2::default();
     
     let mut intermediates = Intermediates::new();
@@ -259,6 +309,21 @@ pub unsafe fn get_physical_device_features_and_check(instance: &lye::Instance, p
 
     instance.get_physical_device_features2(physical_device, &mut physical_device_features);
 
+    let required_extension_names = get_required_extensions(requires_swapchain);
+    let multiple_extension_properties: Vec<ExtensionProperties> = instance.enumerate_device_extension_properties(physical_device, None).unwrap();
+
+    for required_extension_name in required_extension_names {
+        if is_extension_supported(required_extension_name, &multiple_extension_properties) {
+            log::info!("supports required extension: {:?}", required_extension_name);
+        } else {
+            log::error!("physical device does not support required extension: {:?}", required_extension_name);
+            return None;
+        }
+    }
+
+    let mut exts = PhysicalDeviceSupportedOptionalExtensions::default();
+    exts.khr_performance_query = is_extension_supported(lye::khr::performance_query::NAME, &multiple_extension_properties);
+
     let base_features = physical_device_features.features;
     let physical_device_base_features_supported = base_features.check_required();
 
@@ -266,7 +331,7 @@ pub unsafe fn get_physical_device_features_and_check(instance: &lye::Instance, p
     assert!(physical_device_base_features_supported);
     intermediates.base_features = base_features;
     intermediates.check_required()?;
-    Some(intermediates)
+    Some((intermediates, exts))
 }
 
 pub unsafe fn create_device_and_queue(
@@ -290,35 +355,7 @@ pub unsafe fn create_device_and_queue(
 
     let device_features_base = intermediates.base_features;
 
-    let mut device_extension_names = vec![        
-        // host / device
-        lye::ext::host_query_reset::NAME,
-        lye::ext::host_image_copy::NAME,
-        lye::khr::buffer_device_address::NAME,
-        lye::khr::timeline_semaphore::NAME,
-        lye::khr::deferred_host_operations::NAME,
-
-        // extra shader / pipeline extensions
-        lye::khr::dynamic_rendering::NAME,
-        lye::ext::mesh_shader::NAME,
-        lye::khr::shader_float16_int8::NAME,
-        lye::khr::shader_atomic_int64::NAME,
-        lye::khr::shader_clock::NAME,
-        lye::ext::shader_image_atomic_int64::NAME,
-        lye::ext::shader_atomic_float::NAME,
-        lye::khr::shader_draw_parameters::NAME,
-        lye::ext::extended_dynamic_state3::NAME,
-        lye::khr::compute_shader_derivatives::NAME,
-
-        // ray tracing extensions
-        lye::khr::ray_tracing_position_fetch::NAME,
-        lye::khr::acceleration_structure::NAME,
-        lye::khr::ray_query::NAME,
-    ];
-
-    if surface_data.is_some() { 
-        device_extension_names.push(lye::khr::swapchain::NAME);
-    }
+    let device_extension_names = get_required_extensions(surface_data.is_some());
 
     let device_extension_names_ptrs = device_extension_names
         .iter()
@@ -349,3 +386,4 @@ pub unsafe fn create_device_and_queue(
 
     (device, queue_family_index, queue)
 }
+
